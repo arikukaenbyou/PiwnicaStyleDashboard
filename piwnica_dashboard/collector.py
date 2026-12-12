@@ -73,6 +73,7 @@ class Collector:
                 proxy_host=cl.get('proxy_host', 'auto'),
                 ssh_user=cl.get('ssh_user', 'root'),
                 pool=cl.get('pool', 'auto'),
+                antigravity_cli=cl.get('antigravity', 'auto'),
                 codex_credentials=cl.get('codex_credentials', '~/.codex/auth.json'),
                 copilot=bool(cl.get('copilot', True)),
             )

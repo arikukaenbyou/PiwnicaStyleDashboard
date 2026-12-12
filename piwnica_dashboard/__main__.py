@@ -42,12 +42,14 @@ def cmd_detect(cfg):
               f'{pc.state.sec_per_pkg():.2f} s/package, last -Syu {last["pkgs"] if last else 0} packages; '
               f'pending via: {tools}')
     if cfg.get('claude', {}).get('enabled', True):
-        from .collect.claude import read_codex_credentials, read_credentials, resolve_proxy_host
+        from .collect.claude import read_codex_credentials, read_credentials, resolve_antigravity_cli, resolve_proxy_host
         cl = cfg.get('claude', {})
         cr = read_credentials(cl.get('credentials', '~/.claude/.credentials.json'))
         ph = resolve_proxy_host(cl.get('proxy_host', 'auto'))
+        ag = resolve_antigravity_cli(cl.get('antigravity', 'auto'))
         cx = read_codex_credentials(cl.get('codex_credentials', '~/.codex/auth.json'))
         print(f'claude:    {"login found, plan " + str(cr["plan"]) if cr else "no Claude Code login"}'
+              f'{", antigravity (agy): " + ag if ag else ""}'
               f'{", 228/228-2: configured" if ph else ""}'
               f'{", chatgpt: login found" if cx else ""}')
     if cfg.get('builds', {}).get('enabled', True):
@@ -248,6 +250,7 @@ def cmd_claude(cfg, as_json=False):
         proxy_host=cl.get('proxy_host', 'auto'),
         ssh_user=cl.get('ssh_user', 'root'),
         pool=cl.get('pool', 'auto'),
+        antigravity_cli=cl.get('antigravity', 'auto'),
         codex_credentials=cl.get('codex_credentials', '~/.codex/auth.json'),
         copilot=bool(cl.get('copilot', True)),
     ).sample()

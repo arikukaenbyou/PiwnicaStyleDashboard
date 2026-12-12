@@ -1,9 +1,11 @@
 """The Claude limits panel: the /api/oauth/usage view, the credentials file and the token never leaking."""
 import json
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 import cairo
 
@@ -28,6 +30,15 @@ DOC = {
                                      {'key': 'cowork', 'display_name': 'Cowork', 'percent': 1},
                                      {'key': 'claude_code', 'display_name': 'Claude Code', 'percent': 99}]},
 }
+# `agy usage --json`, trimmed (the local Antigravity CLI T3 Code uses)
+AGY_USAGE = {'status': 'SUCCESS', 'response': '', 'command': {'name': 'usage', 'data': {'groups': [
+    {'name': 'Gemini Models', 'buckets': [
+        {'window': 'weekly', 'remaining_fraction': 0.94, 'reset_time': '2026-12-19T01:24:29Z'},
+        {'window': '5h', 'remaining_fraction': 0.75, 'reset_time': '2026-12-12T06:24:29Z'}]},
+    {'name': 'Claude and GPT models', 'buckets': [
+        {'window': 'weekly', 'remaining_fraction': 1.0},
+        {'window': '5h', 'remaining_fraction': 1.0}]},
+]}}}
 
 
 class TestView(unittest.TestCase):
@@ -140,6 +151,41 @@ class TestView(unittest.TestCase):
         self.assertEqual(claude.resolve_proxy_host('custom.host', settings_path=p, env={}), 'custom.host')
         self.assertIsNone(claude.resolve_proxy_host('', settings_path=p, env={}))
 
+    def test_local_antigravity_usage(self):
+        class R:
+            returncode, stdout, stderr = 0, json.dumps(AGY_USAGE), ''
+        doc = claude.scan_local_antigravity('/usr/bin/agy', runner=lambda *a, **k: R())
+        lims, err = claude.antigravity_view(doc)
+        self.assertIsNone(err)
+        self.assertEqual(
+            [(l['group'], l['short_label'], l['pct']) for l in lims],
+            [('Antigravity t3', 'gemini 5h', 25.0), ('Antigravity t3', 'gemini week', 6.0),
+             ('Antigravity t3', 'opus 5.5 5h', 0.0), ('Antigravity t3', 'opus 5.5 wk', 0.0)],
+        )
+
+    def test_local_antigravity_errors(self):
+        class Fail:
+            returncode, stdout, stderr = 1, '', 'not logged in'
+        with self.assertRaises(OSError) as cm:
+            claude.scan_local_antigravity('/usr/bin/agy', runner=lambda *a, **k: Fail())
+        self.assertIn('not logged in', str(cm.exception))
+        no_groups = {'status': 'FAILED', 'response': 'quota unavailable'}
+        class NoGroups:
+            returncode, stdout, stderr = 0, json.dumps(no_groups), ''
+        with self.assertRaises(OSError) as cm:
+            claude.scan_local_antigravity('/usr/bin/agy', runner=lambda *a, **k: NoGroups())
+        self.assertIn('quota unavailable', str(cm.exception))
+
+    def test_resolve_antigravity_cli(self):
+        p = os.path.join(tempfile.mkdtemp(), 'agy')
+        open(p, 'w').close()
+        os.chmod(p, 0o755)
+        self.assertEqual(claude.resolve_antigravity_cli(p), p)
+        self.assertIsNone(claude.resolve_antigravity_cli(''))
+        self.assertIsNone(claude.resolve_antigravity_cli(os.path.join(tempfile.mkdtemp(), 'missing')))
+        with mock.patch.object(claude, 'LOCAL_AGY_PATHS', ()):
+            self.assertIsNone(claude.resolve_antigravity_cli('auto', env={'PATH': '/nonexistent'}))
+
     def test_codex_and_status_cache_limits(self):
         codex_doc = {'rate_limit': {'limit_reached': False,
                                     'primary_window': {'used_percent': 2, 'limit_window_seconds': 2592000, 'reset_at': 1794433141},
@@ -233,6 +279,21 @@ class TestCollector(unittest.TestCase):
                            'resets_at': '2026-01-01T00:00:00Z'}]}
         lim = claude.view(doc, datetime(2026, 1, 1, 1, tzinfo=timezone.utc).timestamp())['limits'][0]
         self.assertEqual((lim['pct'], lim['severity'], lim['resets_at']), (0.0, 'normal', None))
+
+    def test_collector_adds_the_local_antigravity_cli(self):
+        self.write()
+        local_doc = {'accounts': [{'name': 't3', 'groups': [
+            {'displayName': 'Gemini Models', 'buckets': [{'window': '5h', 'remainingFraction': 0.8}]},
+            {'displayName': 'Claude and GPT models',
+             'buckets': [{'window': 'weekly', 'remainingFraction': 0.9}]}]}]}
+        c = claude.ClaudeCollector(
+            self.path, background=False, fetch=lambda *a, **k: DOC, clock=lambda: self.now,
+            antigravity_cli=sys.executable, local_fetch=lambda binary: local_doc)
+        v = c.sample()
+        self.assertEqual([(l['group'], l['short_label'], l['pct']) for l in v['limits']],
+                         [('Claude', '5h session', 51.0), ('Claude', 'week', 52.0),
+                          ('Antigravity t3', 'gemini 5h', 20.0), ('Antigravity t3', 'opus 5.5 wk', 10.0)])
+        self.assertIsNone(v['error'])
 
     def test_collector_keeps_228_and_228_2_on_separate_rows(self):
         self.write()

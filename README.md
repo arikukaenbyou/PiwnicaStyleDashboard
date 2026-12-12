@@ -91,13 +91,14 @@ and **keeps off the character on your wallpaper** (holdout mask).
   plan/apply over SSH -- two apt runners on the same hosts could not see each other's runs.
 - **AI limits panel** — every AI plan limit in one place, with live reset countdowns: Claude Code's 5-hour
   session, the shared week, the scoped per-model weeks (`week sonnet` and the like, with their share of the
-  weekly allowance) and extra usage when enabled, each `228` and `228-2` CLIProxyAPI (Antigravity) account on
-  its own rows (5h and weekly for Gemini and Opus 5.5, so it is clear which account still has quota;
-  `proxy_host = "auto"` reads the host from `ARIKU_GEMINI_URL` in `~/.claude/settings.json`), plus ChatGPT /
-  Codex (`~/.codex/auth.json`) and GitHub Copilot monthly quotas. It reads Claude Code's OAuth token
-  from `~/.claude/.credentials.json` (read-only, never refreshed here -- that would log Claude Code out) and asks
-  `api.anthropic.com/api/oauth/usage` every minute. The endpoint is not documented and may change; an expired
-  token (no Claude Code use for ~8 h) keeps the last numbers on screen. `piwnica-dashboard claude` prints them.
+  weekly allowance) and extra usage when enabled, the local Antigravity CLI (`agy usage --json` — the same
+  login T3 Code's `antigravity` provider uses; `antigravity = "auto"` finds `~/.local/bin/agy` or
+  `~/.gemini/bin/agy`, `""` turns it off) with a group per account, the optional `228` and `228-2` CLIProxyAPI
+  accounts (`proxy_host`, `""` turns them off), plus ChatGPT / Codex (`~/.codex/auth.json`) and GitHub Copilot
+  monthly quotas. It reads Claude Code's OAuth token from `~/.claude/.credentials.json` (read-only, never
+  refreshed here -- that would log Claude Code out) and asks `api.anthropic.com/api/oauth/usage` every minute.
+  The endpoint is not documented and may change; an expired token (no Claude Code use for ~8 h) keeps the last
+  numbers on screen. `piwnica-dashboard claude` prints them.
 - **Builds panel (Forgejo Actions)** — monitors long-running CI/CD builds on Forgejo (`git.ariku.pl`),
   specifically projects like `afterlife`, `luneta` and `companion_app` (Android). It shows their current progress
   (running stage, elapsed time, progress bar with sweeping beam animation, queued jobs) and detected versions/tags.

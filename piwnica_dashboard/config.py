@@ -26,7 +26,7 @@ DEFAULTS = {
     'updates': {'enabled': True, 'show_ok': False, 'focus': 'security', 'interval': 300, 'status_enabled': True,
                 'status_token_file': '~/.config/piwnica-dashboard/updater-status.token'},
     'claude': {'enabled': True, 'credentials': '~/.claude/.credentials.json', 'interval': 60,
-               'proxy_host': 'auto', 'ssh_user': 'root', 'pool': 'auto',
+               'antigravity': 'auto', 'proxy_host': 'auto', 'ssh_user': 'root', 'pool': 'auto',
                'codex_credentials': '~/.codex/auth.json', 'copilot': True},
     'builds': {'enabled': True, 'forgejo_url': 'https://git.ariku.pl',
                'token_file': '~/.config/piwnica-dashboard/forgejo.token',
@@ -174,13 +174,16 @@ interval = 30
 
 [claude]
 # AI plan limits: Claude Code's 5h session, the shared week, the scoped per-model weeks and extra usage,
-# plus the 228 and 228-2 CLIProxyAPI accounts, each on its own rows (Gemini and Opus 5.5, 5h and week), so it
-# is clear which account still has quota. proxy_host "auto" reads the host from ARIKU_GEMINI_URL in
-# ~/.claude/settings.json; "" turns the remote accounts off. Also ChatGPT / Codex and GitHub Copilot.
+# plus the local Antigravity CLI (the same `agy` login T3 Code uses) with a group per account, so it is clear
+# which account still has quota. antigravity "auto" finds ~/.local/bin/agy or ~/.gemini/bin/agy ("" turns it
+# off); proxy_host adds the 228/228-2 CLIProxyAPI accounts ("auto" reads the host from ARIKU_GEMINI_URL in
+# ~/.claude/settings.json; "" turns them off). Also ChatGPT / Codex and GitHub Copilot.
 # Reads Claude Code's OAuth token from `credentials` (read-only, never refreshed here) and asks
 # api.anthropic.com/api/oauth/usage -- an undocumented endpoint, the panel says so when it changes.
 enabled = true
 credentials = "~/.claude/.credentials.json"
+# Local Antigravity CLI (`agy usage --json`): "auto", a path, or "".
+antigravity = "auto"
 codex_credentials = "~/.codex/auth.json"
 # GitHub Copilot monthly quotas, with the GitHub CLI's login (`gh auth token`); false turns them off.
 copilot = true
