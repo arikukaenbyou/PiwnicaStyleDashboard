@@ -92,13 +92,19 @@ tego, w jakim narzędziu pracujesz. Wyniki oceny, na której stoją zamienniki: 
 | Duże refaktory i architektura, prowadzenie wielu subagentów, praca kreatywna (kierunek wizualny, animacje, system UI, reżyseria wideo, końcowy polish) | Fable 5.2 | medium | `claudeAgent` / `claude-fable-5-2` / `effort=medium` |
 | Delegowana implementacja z jasnym briefem, eksploracja wielu plików | Sonnet 5.5 | medium | `claudeAgent` / `claude-sonnet-5-5` / `effort=medium` |
 | Review PR, `SPEC.md` jako wspólny kontrakt przed równoległymi buildami, odsłuch wideo i audio | Neon 4 (Gemini 4 Neon) | medium | `antigravity` / `gemini-4-neon` / `thought_level=medium` |
-| Review kodu, także kilka równolegle (za Sol 6.2) | GPT-6 Luna | xhigh | `codex` / `gpt-6-luna` / `reasoningEffort=xhigh` |
+| Review kodu (za Sol 6.2) | Neon 4 (Gemini 4 Neon) | high | `antigravity` / `gemini-4-neon` / `thought_level=high` |
+| Przegląd bezpieczeństwa, głęboki przegląd architektury, długa weryfikacja | Gemini 4 Carbon | domyślny | `antigravity` / `gemini-4-carbon` (bez opcji) |
 | Hurtowe przeczesywanie kodu (za Sol 6.1) | DeepSeek V4.1 Flash (darmowy) | domyślny | `opencode` / `opencode/deepseek-v4.1-flash-free` |
 | Research i debug w nieznanym kodzie (za Astra 6.2) | Gemini 4 Hydrogen | xhigh | `antigravity` / `gemini-4-hydrogen` / `thought_level=xhigh` |
 | Modelowanie 3D, obsługa komputera, sprawdzanie wizualne (za Astra 6.2) | Fable 5.2 | medium | natywnie w sesji Claude (tam są narzędzia) |
 
 **Zamienniki.** Sol 6.2, Sol 6.1 i Astra 6.2 (GPT w Codex) nie są dostępne w planie ChatGPT Go, który
-daje tylko GPT-6 Luna. Po zmianie planu wracają do swoich ról i ten akapit znika. Zapas, gdy model z
+daje tylko GPT-6 Luna. Po zmianie planu wracają do swoich ról i ten akapit znika. Luna w niezależnych
+rankingach wypada słabo (Artificial Analysis Intelligence Index 23 na `xhigh`, Neon 62, Carbon ok. 60),
+więc review kodu robi Neon 4 na `high`. Luna (`codex` / `gpt-6-luna` / `reasoningEffort=xhigh`) zostaje
+tylko tam, gdzie trzeba kilku review naraz, bo Antigravity nie wolno wachlować; jej wnioski sprawdzaj
+szczególnie uważnie. Carbon zużywa limit konta wielokrotnie szybciej niż Hydrogen (kilkanaście zadań
+na 5 godzin) i pracuje ok. 10 minut: bierz go do pojedynczych, ważnych przeglądów, nie do codziennych. Zapas, gdy model z
 tabeli nie odpowiada albo skończył mu się limit: darmowe `opencode/muse-ember-1.1-free`,
 `opencode/subq-savant-1.4-free`, `opencode/big-pickle`, `opencode/hy4-flash-free`. Nie używaj:
 `nemotron-3.5-lightning-free` i `nemotron-3.5-super-vl-free` (gubią wywołania przy przeczesywaniu),
@@ -114,9 +120,10 @@ tabeli nie odpowiada albo skończył mu się limit: darmowe `opencode/muse-ember
 - Po każdej delegacji jedno zdanie oceny: jakość, czas i czy wymagała poprawki.
 
 **Antigravity (zmiana 2026-12-12).** Zakaz z 2026-11-26 jest uchylony tylko dla T3 Code, który woła
-oficjalne `agy`. Neon 4 służy do review i `SPEC.md`, Hydrogen do researchu i debugu: pojedyncze
+oficjalne `agy`. Neon 4 służy do review i `SPEC.md`, Hydrogen do researchu i debugu, Carbon do
+przeglądów bezpieczeństwa: pojedyncze
 wywołania, bez hurtowych wachlarzy i pętli (ryzyko blokady konta). CLIProxyAPI i każde inne narzędzie
-na logowaniu Antigravity pozostają zakazane, subagenci `gemini-flash` i `gemini-argon` są nieczynni.
+na logowaniu Antigravity pozostają zakazane, subagenci `gemini-flash` i `gemini-argon` zostali usunięci 2026-12-12.
 
 **Twarde granice dla każdego modelu spoza Claude:**
 - Jego kod i wnioski to **draft**. Agent główny czyta, poprawia i przepuszcza przez pełną
