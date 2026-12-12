@@ -89,10 +89,12 @@ and **keeps off the character on your wallpaper** (holdout mask).
   Updates are installed only in the ariku.pl panel (SYSTEM → Updater). `piwnica-dashboard updater` (and
   `scripts/update-homelab.py`, kept for old habits) prints the status; the script no longer runs its own
   plan/apply over SSH -- two apt runners on the same hosts could not see each other's runs.
-- **Claude panel** — the plan limits Claude Code's `/usage` shows: the 5-hour session and the week, with live
-  reset countdowns, extra usage when enabled, the week split by product, plus the 5h and weekly limits of the
-  `228` and `228-2` CLIProxyAPI (Antigravity) accounts (`proxy_host = "auto"`, from `ARIKU_GEMINI_URL` in
-  `~/.claude/settings.json`) and ChatGPT / Codex limits (`~/.codex/auth.json`). It reads Claude Code's OAuth token
+- **AI limits panel** — every AI plan limit in one place, with live reset countdowns: Claude Code's 5-hour
+  session, the shared week, the scoped per-model weeks (`week sonnet` and the like, with their share of the
+  weekly allowance) and extra usage when enabled, each `228` and `228-2` CLIProxyAPI (Antigravity) account on
+  its own rows (5h and weekly for Gemini and Opus 5.5, so it is clear which account still has quota;
+  `proxy_host = "auto"` reads the host from `ARIKU_GEMINI_URL` in `~/.claude/settings.json`), plus ChatGPT /
+  Codex (`~/.codex/auth.json`) and GitHub Copilot monthly quotas. It reads Claude Code's OAuth token
   from `~/.claude/.credentials.json` (read-only, never refreshed here -- that would log Claude Code out) and asks
   `api.anthropic.com/api/oauth/usage` every minute. The endpoint is not documented and may change; an expired
   token (no Claude Code use for ~8 h) keeps the last numbers on screen. `piwnica-dashboard claude` prints them.

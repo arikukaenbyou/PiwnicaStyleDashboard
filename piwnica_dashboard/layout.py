@@ -10,7 +10,7 @@ MARGIN = 20
 EXTRA = ('pacman', 'updates', 'proxmox', 'claude', 'nfs', 'luneta', 'now', 'forge', 'builds')
 # corner panels (df, sensors) drop to this height when the full one does not fit beside the character
 CORNER_MIN_H = 210
-EXTRA_H = {'pacman': 230, 'updates': 230, 'claude': 185, 'proxmox': 230, 'nfs': 220, 'luneta': 210, 'now': 200, 'forge': 130, 'builds': 210}
+EXTRA_H = {'pacman': 230, 'updates': 230, 'claude': 300, 'proxmox': 230, 'nfs': 220, 'luneta': 210, 'now': 200, 'forge': 130, 'builds': 210}
 EXTRA_MIN_H = {'claude': 110}
 
 

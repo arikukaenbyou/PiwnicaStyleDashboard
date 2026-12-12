@@ -1,5 +1,6 @@
-"""Claude plan limits: the 5-hour session, the weekly limits and extra usage, as Claude Code's /usage shows them,
-plus the 228 and 228-2 CLIProxyAPI (Antigravity) accounts, ChatGPT (Codex) and GitHub Copilot limits when configured.
+"""Claude plan limits: the 5-hour session, the weekly limits (the shared one and the scoped per-model ones) and
+extra usage, as Claude Code's /usage shows them, plus the 228 and 228-2 CLIProxyAPI (Antigravity) accounts -- each
+account on its own rows, so it is clear which one still has quota -- ChatGPT (Codex) and GitHub Copilot limits.
 
 GET https://api.anthropic.com/api/oauth/usage with Claude Code's own OAuth access token from
 ~/.claude/.credentials.json. The endpoint is not documented, so every field is optional here. The file is
@@ -22,7 +23,7 @@ COPILOT_USAGE_URL = 'https://api.github.com/copilot_internal/user'  # undocument
 COPILOT_QUOTAS = (('premium_interactions', 'copilot premium', 'premium'), ('chat', 'copilot chat', 'chat'),
                   ('completions', 'copilot completions', 'compl.'))
 LIMIT_LABELS = {'session': '5h session', 'weekly_all': 'week', 'weekly_opus': 'week opus',
-                'weekly_sonnet': 'week sonnet'}
+                'weekly_sonnet': 'week sonnet', 'weekly_scoped': 'week scoped'}
 # older responses without limits[]
 WINDOWS = (('five_hour', '5h session'), ('seven_day', 'week'), ('seven_day_opus', 'week opus'),
            ('seven_day_sonnet', 'week sonnet'))
@@ -247,9 +248,28 @@ def _append_buckets(limits, buckets_list, kind_prefix, label_5h, label_week, sho
         })
 
 
+def _scope_name(scope):
+    """The model name from a weekly_scoped limit's scope (a string or an object)."""
+    if isinstance(scope, str):
+        return scope.strip() or None
+    if isinstance(scope, dict):
+        for key in ('model', 'display_name', 'name', 'id', 'scope'):
+            v = scope.get(key)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return None
+
+
+def _short_scope(name):
+    """'claude-sonnet-4-5-20250929' -> 'sonnet-4-5', so the row label stays readable."""
+    s = re.sub(r'^claude[-_ ]', '', name.lower()).replace('_', ' ')
+    return re.sub(r'-\d{8}$', '', s)
+
+
 def antigravity_view(doc, pool='auto'):
-    """(limits, error) for the shared Antigravity pool (Gemini + Opus/Sonnet 5.5)."""
-    limits, errors, gemini_g, claude_g, gemini_m = [], [], [], [], []
+    """(limits, error) for the Antigravity accounts, one group per account (228, 228-2) so the
+    remaining quota of each is visible and a task can go to the account that still has room."""
+    limits, errors = [], []
     for acc in (doc or {}).get('accounts') or []:
         if not isinstance(acc, dict):
             continue
@@ -257,11 +277,10 @@ def antigravity_view(doc, pool='auto'):
         if acc.get('error'):
             errors.append(f'{name}: {acc["error"]}')
             continue
+        title = f'Antigravity {name}'
+        key = re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'acct'
         models = acc.get('models') if isinstance(acc.get('models'), dict) else {}
-        # one shared value for all gemini-* models; prefer 3.8 Flash, else any
-        m = models.get('gemini-3.8-flash-tiered') or next(iter(models.values()), None)
-        if isinstance(m, dict) and _num(m.get('remainingFraction')) is not None:
-            gemini_m.append(m)
+        gemini_g, claude_g = [], []
         for g in (acc.get('groups') or []):
             if not isinstance(g, dict):
                 continue
@@ -270,24 +289,27 @@ def antigravity_view(doc, pool='auto'):
                 gemini_g.append(g)
             elif 'claude' in dn:
                 claude_g.append(g)
-    if pool in ('auto', 'gemini') and gemini_g:
-        group = max(gemini_g, key=_group_max_pct)
-        _append_buckets(limits, group.get('buckets'), 'antigravity_gemini',
-                        'gemini 5h', 'gemini week', 'gemini 5h', 'gemini week', 'gemini', 'Antigravity')
-    elif pool in ('auto', 'gemini') and gemini_m:
-        m = max(gemini_m, key=lambda x: 1.0 - _num(x['remainingFraction']))
-        pct = max(0.0, min(100.0, round((1.0 - _num(m['remainingFraction'])) * 1000) / 10))
-        limits.append({
-            'kind': 'antigravity_gemini', 'label': 'gemini 3.8', 'short_label': 'gemini 3.8', 'group': 'Antigravity',
-            'pct': pct, 'severity': 'critical' if pct >= 90 else 'warning' if pct >= 70 else 'normal',
-            'resets_at': iso(m.get('resetTime')), 'pool': 'gemini',
-        })
-    if pool in ('auto', 'claude') and claude_g:
-        cgrp = max(claude_g, key=_group_max_pct)
-        _append_buckets(limits, cgrp.get('buckets'), 'antigravity_opus_5_5',
-                        'opus 5.5 5h', 'opus 5.5 wk', 'opus 5.5 5h', 'opus 5.5 wk', 'claude', 'Antigravity')
-    err = (' · '.join(errors) if errors and not limits else None)
-    return limits, err
+        if pool in ('auto', 'gemini'):
+            if gemini_g:
+                group = max(gemini_g, key=_group_max_pct)
+                _append_buckets(limits, group.get('buckets'), f'antigravity_{key}_gemini',
+                                'gemini 5h', 'gemini week', 'gemini 5h', 'gemini week', 'gemini', title)
+            elif models:
+                # Gemini quota is not a group in the summary any more; one shared value for all gemini-* models
+                m = models.get('gemini-3.8-flash-tiered') or next(iter(models.values()), None)
+                if isinstance(m, dict) and _num(m.get('remainingFraction')) is not None:
+                    pct = max(0.0, min(100.0, round((1.0 - _num(m['remainingFraction'])) * 1000) / 10))
+                    limits.append({
+                        'kind': f'antigravity_{key}_gemini', 'label': 'gemini 3.8', 'short_label': 'gemini 3.8',
+                        'group': title, 'pct': pct,
+                        'severity': 'critical' if pct >= 90 else 'warning' if pct >= 70 else 'normal',
+                        'resets_at': iso(m.get('resetTime')), 'pool': 'gemini',
+                    })
+        if pool in ('auto', 'claude') and claude_g:
+            cgrp = max(claude_g, key=_group_max_pct)
+            _append_buckets(limits, cgrp.get('buckets'), f'antigravity_{key}_opus_5_5',
+                            'opus 5.5 5h', 'opus 5.5 wk', 'opus 5.5 5h', 'opus 5.5 wk', 'claude', title)
+    return limits, (' · '.join(errors) or None)
 
 
 def codex_view(doc):
@@ -358,15 +380,31 @@ def _rolled(limits, now):
 
 def view(doc, now, fetched_at=None):
     """The panel's data from an /api/oauth/usage document."""
+    shares = {s.get('limit_index'): s for s in (doc.get('weekly_scoped_shares') or []) if isinstance(s, dict)}
     limits = []
-    for lim in doc.get('limits') or []:
-        if not isinstance(lim, dict) or _num(lim.get('percent')) is None:
+    for idx, lim in enumerate(doc.get('limits') or []):
+        if not isinstance(lim, dict):
+            continue
+        pct = _num(lim.get('percent_precise'))
+        if pct is None:
+            pct = _num(lim.get('percent'))
+        if pct is None:
             continue
         kind = lim.get('kind') or '?'
         lbl = LIMIT_LABELS.get(kind, kind.replace('_', ' '))
-        limits.append({'kind': kind, 'label': lbl, 'short_label': lbl, 'group': 'Claude',
-                       'pct': _num(lim['percent']), 'severity': lim.get('severity') or 'normal',
-                       'resets_at': iso(lim.get('resets_at'))})
+        rec = {'kind': kind, 'label': lbl, 'short_label': lbl, 'group': 'Claude',
+               'pct': pct, 'severity': lim.get('severity') or 'normal',
+               'resets_at': iso(lim.get('resets_at'))}
+        if kind == 'weekly_scoped':
+            # e.g. Sonnet has its own weekly allowance; name it so a task can be sent there on purpose
+            scope = _scope_name(lim.get('scope'))
+            if scope:
+                rec['label'] = rec['short_label'] = f'week {_short_scope(scope)}'
+            sh = shares.get(idx)
+            used, allow = _num((sh or {}).get('used_percent_of_weekly')), _num((sh or {}).get('allowance_percent_of_weekly'))
+            if used is not None and allow:
+                rec['share'] = {'used': used, 'allowance': allow}
+        limits.append(rec)
     if not limits:
         for key, label in WINDOWS:
             w = doc.get(key)

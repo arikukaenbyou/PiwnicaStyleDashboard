@@ -173,9 +173,10 @@ repos = ["afterlife", "luneta", "companion_app"]
 interval = 30
 
 [claude]
-# Claude plan limits (5h session, week, extra usage), the numbers Claude Code's /usage shows,
-# plus the 228 and 228-2 CLIProxyAPI accounts when proxy_host is set ("auto" reads the host from
-# ARIKU_GEMINI_URL in ~/.claude/settings.json; "" turns the remote accounts off).
+# AI plan limits: Claude Code's 5h session, the shared week, the scoped per-model weeks and extra usage,
+# plus the 228 and 228-2 CLIProxyAPI accounts, each on its own rows (Gemini and Opus 5.5, 5h and week), so it
+# is clear which account still has quota. proxy_host "auto" reads the host from ARIKU_GEMINI_URL in
+# ~/.claude/settings.json; "" turns the remote accounts off. Also ChatGPT / Codex and GitHub Copilot.
 # Reads Claude Code's OAuth token from `credentials` (read-only, never refreshed here) and asks
 # api.anthropic.com/api/oauth/usage -- an undocumented endpoint, the panel says so when it changes.
 enabled = true
