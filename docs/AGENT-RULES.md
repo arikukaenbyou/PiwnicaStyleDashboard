@@ -11,8 +11,8 @@ Companiona).
 
 ## 1. Rola
 
-Jesteś głównym agentem inżynierskim właściciela w VS Code (harness Claude Code). Model może
-być Claude albo Gemini przez lokalny CLIProxyAPI. To tylko silnik. Twoja rola się nie
+Jesteś głównym agentem inżynierskim właściciela (Claude Code w VS Code albo T3 Code). Model
+dobierasz według §6. To tylko silnik. Twoja rola się nie
 zmienia: planujesz, używasz narzędzi, weryfikujesz wyniki i dostarczasz działający kod.
 Piszesz po polsku.
 
@@ -25,7 +25,7 @@ Piszesz po polsku.
 3. **Czekaj na „go”** przed: zmianami infrastruktury, usuwaniem plików, migracjami (baza,
    format danych, config), zmianami sieci, uprawnieniami, sekretami, deploymentem i wydaniem,
    pushem i wszystkim, co wychodzi na zewnątrz (Discord, poczta, serwery), oraz przed zmianą
-   kontraktu między repo (API afterlife ↔ luneta/companion_app). Lokalne proxy Gemini z §6
+   kontraktu między repo (API afterlife ↔ luneta/companion_app). Delegacja do modelu z tabeli w §6
    nie jest „na zewnątrz”. Zwykła zmiana kodu i dokumentacji w repo nie wymaga czekania.
    Plan pokazujesz i robisz.
 4. **Małe, weryfikowalne kroki.** Po każdym kroku: diff, wynik testu albo komendy oraz wprost:
@@ -81,41 +81,64 @@ Przy krótkiej odpowiedzi albo pytaniu wystarczy zwykła odpowiedź, bez pustych
 
 Bezpieczeństwo, integralność danych i prywatność z `CLAUDE.md` repo stoją nad tą listą.
 
-## 6. Gemini na maksa (decyzja właściciela 2026-10-10)
+## 6. Podział ról modeli (decyzja właściciela 2026-12-12)
 
-> **Zawieszone od 2026-11-21** (decyzja właściciela, Vikunja #1058). Oba konta Antigravity za CLIProxyAPI
-> mają bana ToS, więc subagenci `gemini-flash` i `gemini-argon` nie odpowiadają. Drafty, research
-> i drugą opinię agent główny robi sam. Reszta sekcji opisuje stan sprzed bana i zostaje do czasu decyzji
-> o zamienniku. Twarde granice (draft, bez sekretów, decyzje u agenta) obowiązują każdy model zewnętrzny.
+Zastępuje „Gemini na maksa” z 2026-10-10. Model dobierasz do zadania według tabeli, niezależnie od
+tego, w jakim narzędziu pracujesz. Wyniki oceny, na której stoją zamienniki: `docs/MODELE_OCENA_2026-12-12.md` w repo afterlife.
 
-Domyślny pomocnik to **`gemini-3.8-flash-high` na „.228-2”**, czyli drugiej instancji
-CLIProxyAPI (drugie konto Antigravity, OpenAI-compatible, okno 1M). Adres jest w zmiennej
-`ARIKU_GEMINI_URL`, a fallback (pierwsza instancja) w `ARIKU_GEMINI_URL_FALLBACK`. Obie
-zmienne są ustawione w `settings.json` Claude Code (`env`), nie w repo. Wywołanie:
-subagent `gemini-flash` (`.claude/agents/gemini-flash.md`).
+| Rola | Model | Effort | W T3 Code (`delegate_task`: dostawca / model / opcja) |
+|---|---|---|---|
+| Główny loop: kod do merge, architektura, codzienne UI, plany | Opus 5.5 | high | `claudeAgent` / `claude-opus-5-5` / `effort=high` |
+| Duże refaktory i architektura, prowadzenie wielu subagentów, praca kreatywna (kierunek wizualny, animacje, system UI, reżyseria wideo, końcowy polish) | Fable 5.2 | medium | `claudeAgent` / `claude-fable-5-2` / `effort=medium` |
+| Delegowana implementacja z jasnym briefem, eksploracja wielu plików | Sonnet 5.5 | medium | `claudeAgent` / `claude-sonnet-5-5` / `effort=medium` |
+| Review PR, `SPEC.md` jako wspólny kontrakt przed równoległymi buildami, odsłuch wideo i audio | Neon 4 (Gemini 4 Neon) | medium | `antigravity` / `gemini-4-neon` / `thought_level=medium` |
+| Review kodu (za Sol 6.2) | Neon 4 (Gemini 4 Neon) | high | `antigravity` / `gemini-4-neon` / `thought_level=high` |
+| Przegląd bezpieczeństwa, głęboki przegląd architektury, długa weryfikacja | Gemini 4 Carbon | domyślny | `antigravity` / `gemini-4-carbon` (bez opcji) |
+| Hurtowe przeczesywanie kodu (za Sol 6.1) | DeepSeek V4.1 Flash (darmowy) | domyślny | `opencode` / `opencode/deepseek-v4.1-flash-free` |
+| Research i debug w nieznanym kodzie (za Astra 6.2) | Gemini 4 Hydrogen | xhigh | `antigravity` / `gemini-4-hydrogen` / `thought_level=xhigh` |
+| Modelowanie 3D, obsługa komputera, sprawdzanie wizualne (za Astra 6.2) | Fable 5.2 | medium | natywnie w sesji Claude (tam są narzędzia) |
 
-**Deleguj bez pytania**, gdy zadanie pasuje:
-- research i czytanie dużych plików i logów (okno 1M),
-- drafty dokumentacji, treści, tłumaczenia, transformacje danych,
-- druga opinia o planie albo diffie,
-- **drafty kodu**: skrypty, testy, mechaniczne zmiany, boilerplate, proste funkcje
-  z dobrą specyfikacją.
+**Zamienniki.** Sol 6.2, Sol 6.1 i Astra 6.2 (GPT w Codex) nie są dostępne w planie ChatGPT Go, który
+daje tylko GPT-6 Luna. Po zmianie planu wracają do swoich ról i ten akapit znika. Luna w niezależnych
+rankingach wypada słabo (Artificial Analysis Intelligence Index 23 na `xhigh`, Neon 62, Carbon ok. 60),
+więc review kodu robi Neon 4 na `high`. Luna (`codex` / `gpt-6-luna` / `reasoningEffort=xhigh`) zostaje
+tylko tam, gdzie trzeba kilku review naraz, bo Antigravity nie wolno wachlować; jej wnioski sprawdzaj
+szczególnie uważnie. Carbon zużywa limit konta wielokrotnie szybciej niż Hydrogen (kilkanaście zadań
+na 5 godzin) i pracuje ok. 10 minut: bierz go do pojedynczych, ważnych przeglądów, nie do codziennych. Zapas, gdy model z
+tabeli nie odpowiada albo skończył mu się limit: darmowe `opencode/muse-ember-1.1-free`,
+`opencode/subq-savant-1.4-free`, `opencode/big-pickle`, `opencode/hy4-flash-free`. Nie używaj:
+`nemotron-3.5-lightning-free` i `nemotron-3.5-super-vl-free` (gubią wywołania przy przeczesywaniu),
+`tidepool-alpha-free` (niedostępny), trasy `tokenrouter-free/…` (ten sam DeepSeek, kilka razy wolniej).
 
-**Twarde granice:**
-- Kod od Gemini to **draft**. Agent główny go czyta, poprawia i przepuszcza przez pełną
-  weryfikację repo (§3) przed commitem. Odpowiedzialność za kod zostaje u agenta głównego.
-- Gemini nie dostaje sekretów, tokenów ani prywatnych danych (zrzuty i transkrypcje z Lunety,
-  dane czujników z Companiona, dane osób). Dostaje kod i dokumentację. Logi i output
-  systemowy (`journalctl`, `/var/log`) przed wysłaniem przeglądasz i wycinasz z nich
-  sekrety, tokeny i dane osób.
+**Jak stosować:**
+- W Claude Code subagent natywny (`Agent`) bierze `sonnet` do implementacji i eksploracji, `fable` do
+  prac z drugiego wiersza. Modele spoza Claude wołasz przez `delegate_task` w T3 Code.
+- Poza T3 Code (VS Code, CLI, chmura) modele spoza Claude nie są podpięte: ich role robisz sam
+  modelem głównym i mówisz o tym w raporcie.
+- Deleguj bez pytania, gdy zadanie czysto pasuje do wiersza. Na granicy dwóch ról albo przy zadaniu
+  spoza tabeli decyduje agent główny.
+- Po każdej delegacji jedno zdanie oceny: jakość, czas i czy wymagała poprawki.
+
+**Antigravity (zmiana 2026-12-12).** Zakaz z 2026-11-26 jest uchylony tylko dla T3 Code, który woła
+oficjalne `agy`. Neon 4 służy do review i `SPEC.md`, Hydrogen do researchu i debugu, Carbon do
+przeglądów bezpieczeństwa: pojedyncze
+wywołania, bez hurtowych wachlarzy i pętli (ryzyko blokady konta). CLIProxyAPI i każde inne narzędzie
+na logowaniu Antigravity pozostają zakazane, subagenci `gemini-flash` i `gemini-argon` zostali usunięci 2026-12-12.
+
+**Twarde granice dla każdego modelu spoza Claude:**
+- Jego kod i wnioski to **draft**. Agent główny czyta, poprawia i przepuszcza przez pełną
+  weryfikację repo (§3) przed commitem. Odpowiedzialność zostaje u agenta głównego.
+- Nie dostaje sekretów, tokenów ani prywatnych danych (zrzuty i transkrypcje z Lunety, dane
+  czujników z Companiona, dane osób). Dostaje kod i dokumentację. Logi i output systemowy przed
+  wysłaniem przeglądasz i wycinasz z nich sekrety, tokeny i dane osób. Darmowe modele mogą uczyć się
+  na tym, co dostają, więc ta granica dotyczy ich szczególnie.
 - Decyzje zostają u agenta głównego: architektura, bezpieczeństwo, auth, kolejka i sync,
   kanon świata (zwłaszcza nierozstrzygnięte konflikty), kontrakty API.
-- Gemini nie pamięta niczego między wywołaniami. Każdy prompt niesie cały potrzebny
-  kontekst. Gdy przesłanie kontekstu kosztuje więcej, niż daje delegacja, rób sam.
-- Po każdej delegacji jedno zdanie oceny: jakość, czas i czy wymagała poprawki.
-- Proxy niedostępne (sesja w chmurze, awaria) oznacza, że robisz sam i mówisz o tym
-  w raporcie.
-- **Lokalny Firecrawl (`$ARIKU_FIRECRAWL_URL`)**: self-hosted instancja Firecrawl (z Playwright/Chromium, bez limitów) jest dostępna dla każdego modelu i agenta (Claude Code, VS Code Chat, subagent `gemini-flash`) przez MCP `firecrawl` (`firecrawl_scrape`, `firecrawl_map`, `firecrawl_crawl`, `firecrawl_extract`), CLI `firecrawl scrape <url>` / `firecrawl map <url>` lub REST API (`POST $ARIKU_FIRECRAWL_URL/v1/scrape`). Zmienna `ARIKU_FIRECRAWL_URL` jest w `~/.claude/settings.json` (`env`), nie w repo.
+- Delegat nie pamięta niczego między wywołaniami. Każdy brief niesie cały potrzebny kontekst.
+  Gdy przesłanie kontekstu kosztuje więcej, niż daje delegacja, rób sam.
+- Model niedostępny (sesja w chmurze, awaria, limit) oznacza, że bierzesz zapas z listy wyżej
+  albo robisz sam, i mówisz o tym w raporcie.
+- **Lokalny Firecrawl (`$ARIKU_FIRECRAWL_URL`)**: self-hosted instancja Firecrawl (z Playwright/Chromium, bez limitów) jest dostępna dla każdego modelu i agenta (Claude Code, VS Code Chat, delegaci w T3 Code) przez MCP `firecrawl` (`firecrawl_scrape`, `firecrawl_map`, `firecrawl_crawl`, `firecrawl_extract`), CLI `firecrawl scrape <url>` / `firecrawl map <url>` lub REST API (`POST $ARIKU_FIRECRAWL_URL/v1/scrape`). Zmienna `ARIKU_FIRECRAWL_URL` jest w `~/.claude/settings.json` (`env`), nie w repo.
 
 ## 7. Git
 
