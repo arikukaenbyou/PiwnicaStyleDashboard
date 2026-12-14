@@ -5,10 +5,28 @@
 <style>
   html, body { margin: 0; overflow: hidden; background: transparent; }
   canvas { display: block; }
+  /* Wise One's speech bubble (wise_one.py asks through it): the dashboard's panel look */
+  #bubble { position: absolute; display: none; box-sizing: border-box; padding: 14px 16px 12px;
+    background: rgba(24, 24, 24, 0.92); border: 1px solid #1a4d1a; border-radius: 10px; color: #d7fce1;
+    font: 15px/1.35 'JetBrains Mono', monospace; }
+  #bubble.on { display: block; animation: pop 0.25s ease-out; }
+  #bubble::after { content: ''; position: absolute; left: 50%; bottom: -9px; width: 16px; height: 16px;
+    margin-left: -8px; background: rgba(24, 24, 24, 0.92); border: solid #1a4d1a; border-width: 0 1px 1px 0;
+    transform: rotate(45deg); }
+  #bubble .head { color: #00ff66; font-weight: bold; font-size: 13px; letter-spacing: 0.04em;
+    text-transform: uppercase; margin-bottom: 6px; }
+  #bubble .text { white-space: pre-wrap; word-break: break-word; }
+  #bubble .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  #bubble button { font: inherit; font-size: 14px; color: #d7fce1; background: #101a12; cursor: pointer;
+    border: 1px solid #1a4d1a; border-radius: 6px; padding: 5px 11px; }
+  #bubble button:first-child { border-color: #00ff66; color: #00ff66; }
+  #bubble button:hover { background: #1a3320; border-color: #00ff66; }
+  @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(0.97); } to { opacity: 1; transform: none; } }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="bubble"><div class="head"></div><div class="text"></div><div class="choices"></div></div>
 <script>
 // Live2D character for mascot.py. Cubism Core (closed licence) and pixi + pixi-live2d-display come
 // from the user's disk, never from this repo; mascot.py fills in MASCOT before loading the page.
@@ -22,6 +40,46 @@ const script = (src) => new Promise((resolve, reject) => {
 });
 
 const say = (msg) => window.webkit?.messageHandlers?.mascot?.postMessage(msg);
+
+// The speech bubble (wise_one.py): independent of the model, so a question shows even when the model
+// failed to load. mascot.py lets the window take clicks only inside the rectangle reported here.
+window.bubble = (() => {
+  const el = document.getElementById('bubble');
+  const B = Object.assign({ x: null, y: 8, w: 560 }, C.bubble || {});
+  let cur = null;
+  el.addEventListener('animationend', () => report());  // the pop-in scales it: measure it again at full size
+  const report = () => {
+    if (!cur) return say('bubble:0,0,0,0');
+    const r = el.getBoundingClientRect();
+    say(`bubble:${Math.floor(r.left)},${Math.floor(r.top)},${Math.ceil(r.width)},${Math.ceil(r.height) + 10}`);
+  };
+  return {
+    ask(q) {
+      cur = q;
+      const w = Math.min(B.w, C.width - 16);
+      Object.assign(el.style, { width: `${w}px`, left: `${B.x ?? Math.round((C.width - w) / 2)}px`, top: `${B.y}px` });
+      el.querySelector('.head').textContent = q.head || '';
+      el.querySelector('.text').textContent = q.text || '';
+      const box = el.querySelector('.choices');
+      box.replaceChildren(...(q.choices || []).map(([id, label]) => {
+        const b = document.createElement('button');
+        b.textContent = label;
+        b.onclick = () => { if (cur === q) say(`answer:${JSON.stringify([q.id, id])}`); };
+        return b;
+      }));
+      el.classList.remove('on');
+      void el.offsetWidth;  // restart the pop-in animation
+      el.classList.add('on');
+      requestAnimationFrame(report);
+      window.mascot?.notice?.();
+    },
+    unask() {
+      cur = null;
+      el.classList.remove('on');
+      report();
+    },
+  };
+})();
 
 (async () => {
   try {
@@ -91,6 +149,11 @@ const say = (msg) => window.webkit?.messageHandlers?.mascot?.postMessage(msg);
     // mascot-holdout: parts left out of the outline (e.g. a tail the panels may cover), by part id
     hide(ids) {
       hidden = ids.filter((id) => model.internalModel.coreModel.getPartIndex(id) >= 0);
+    },
+    // a new question in the bubble: a curious face, if the model has one
+    notice() {
+      const face = (C.notice || ['curious', 'surprised', 'happy']).find((n) => (A.emote || []).includes(n));
+      if (face) emote(face, 5000);
     },
     // any motion group or expression of the model by name, now (mascot-acts, and to try one out)
     act(name) {
