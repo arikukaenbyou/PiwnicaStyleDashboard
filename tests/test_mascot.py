@@ -268,6 +268,42 @@ class TestMascotConfig(unittest.TestCase):
         self.assertEqual(set(tpl), set(config_mod.DEFAULTS['mascot']))
         self.assertFalse(tpl['enabled'])
 
+    def test_wise_one_off_by_default_and_template_keys_are_known(self):
+        import tomllib
+        self.assertFalse(config_mod.DEFAULTS['wise_one']['enabled'])
+        tpl = tomllib.loads(config_mod.TEMPLATE)['wise_one']
+        self.assertLessEqual(set(tpl), set(config_mod.DEFAULTS['wise_one']))
+        self.assertFalse(tpl['enabled'])
+        self.assertEqual(tpl['vikunja_url'], '')  # a public repo: no real address in the template
+
+
+@unittest.skipIf(mascot is None, 'python-gobject not installed')
+class TestBubble(unittest.TestCase):
+    def test_bubble_box(self):
+        self.assertEqual(mascot.bubble_box({}), {'x': None, 'y': 8, 'w': 560})
+        self.assertEqual(mascot.bubble_box({'bubble': [40, 20, 100]}), {'x': 40, 'y': 20, 'w': 200})
+        self.assertEqual(mascot.bubble_box({'bubble': 'x'}), {'x': None, 'y': 8, 'w': 560})
+
+    def test_page_messages(self):
+        self.assertEqual(mascot.parse_bubble('bubble:220,8,560,180.4'), [220, 8, 560, 180])
+        self.assertIsNone(mascot.parse_bubble('bubble:0,0,0,0'))
+        self.assertIsNone(mascot.parse_bubble('bubble:junk'))
+        self.assertEqual(mascot.parse_answer('answer:["t3:a#3", "open"]'), ('t3:a#3', 'open'))
+        self.assertIsNone(mascot.parse_answer('answer:{"x": 1}'))
+        self.assertIsNone(mascot.parse_answer('answer:'))
+
+    def test_ask_js_sends_only_what_the_page_shows(self):
+        js = mascot.ask_js({'id': 'q#1', 'head': 'Hej', 'text': 'Ząb „x”', 'choices': [['ok', 'OK']], 'link': 'secret-ish'})
+        self.assertTrue(js.startswith('bubble.ask('))
+        self.assertIn('Ząb „x”', js)
+        self.assertNotIn('link', js)
+
+    def test_page_has_the_bubble(self):
+        with open(mascot.PAGE, encoding='utf-8') as f:
+            page = f.read()
+        for needle in ('window.bubble', "say('bubble:0,0,0,0')", 'answer:${JSON.stringify([q.id, id])}', 'notice()'):
+            self.assertIn(needle, page)
+
 
 if __name__ == '__main__':
     unittest.main()

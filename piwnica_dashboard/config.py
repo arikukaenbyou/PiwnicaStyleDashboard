@@ -35,7 +35,16 @@ DEFAULTS = {
     'mascot': {'enabled': False, 'model': '', 'core': '', 'libs': '', 'rect': 'auto', 'fps': 24,
                'zoom': 1.0, 'eyes': 0.2, 'reach': 700, 'fade': 0.0, 'idle_skip': [],
                'acts': ['gesture', 'emote', 'dance', 'idle'], 'act_every': [20, 60], 'act_skip': [],
-               'act_catalog': '', 'act_log': False, 'holdout_hide': [], 'under_panels': False},
+               'act_catalog': '', 'act_log': False, 'holdout_hide': [], 'under_panels': False, 'bubble': 'auto'},
+    'wise_one': {'enabled': False, 't3_home': '~/.t3', 't3': 't3', 't3_interval': 30,
+                 't3_ask': ['question', 'plan', 'failed', 'finished'],
+                 'vikunja_url': '', 'token_file': '~/.config/piwnica-dashboard/vikunja.token', 'vikunja_interval': 300,
+                 'due_days': 2, 'overdue_max_days': 30, 'repos_dir': '~/Projects', 'repos': {}, 'skip_repos': [],
+                 'candidates': 5,
+                 'claude': 'claude', 'triage_model': 'claude-sonnet-5-5', 'triage_daily': 10,
+                 'slots': ['teraz', '20:00', 'jutro 9:00'], 'models': {}, 'limit_gate': 90, 'late_minutes': 20,
+                 'quiet_hours': [23, 8], 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
+                 'propose_every_h': 3, 'skip_task_h': 24},
 }
 
 TEMPLATE = """\
@@ -241,6 +250,50 @@ holdout_hide = []
 # The dashboard panels show through the character wherever they overlap it (a tail, a wide gesture):
 # the character stands behind them instead of over them.
 under_panels = false
+# [x, y, width] of the speech bubble ([wise_one]) in the character's window, or "auto" (top, centred).
+bubble = "auto"
+
+[wise_one]
+# The character asks in a speech bubble (only the bubble takes clicks): T3 Code threads that wait for
+# you, Vikunja due dates that are near or past, and which task to hand to an agent -- when, and on which
+# model. At the chosen time a T3 Code thread is started for the task in a new worktree. Needs [mascot].
+enabled = false
+# T3 Code's data directory (its state database is read, read-only) and its CLI (to start threads).
+t3_home = "~/.t3"
+t3 = "t3"
+# What counts as waiting: "question" (a question or an approval), "plan" (a plan to accept),
+# "failed", "finished" (a finished run you have not opened yet).
+t3_ask = ["question", "plan", "failed", "finished"]
+# Vikunja: "" = off. token_file holds an API token (chmod 600); read-only use.
+vikunja_url = ""
+token_file = "~/.config/piwnica-dashboard/vikunja.token"
+# Due dates up to this many days ahead; ones overdue for longer than overdue_max_days are left alone.
+due_days = 2
+overdue_max_days = 30
+# A task an agent may take says "Kto bierze: sesja w repo <name> (<host>)": <name> is a git repo in
+# repos_dir, or a key in repos = { name = "/path" }. skip_repos: repos worked on on another machine.
+repos_dir = "~/Projects"
+skip_repos = []
+# Triage: `claude -p` on this model judges whether a task is ready and needs Opus; at most triage_daily a day.
+claude = "claude"
+triage_model = "claude-sonnet-5-5"
+triage_daily = 10
+# Times offered for a start: "teraz", "HH:MM" (today, or tomorrow once past), "jutro HH:MM", "+2h".
+slots = ["teraz", "20:00", "jutro 9:00"]
+# The models a thread starts on (T3 provider, model slug, effort); defaults: Sonnet 5.5 medium, Opus 5.5 high.
+# [wise_one.models.opus]
+# provider = "claudeAgent"
+# model = "claude-opus-5-5"
+# effort = "high"
+# With the week's Claude limit (from the claude panel) at this % or more, a start asks first.
+limit_gate = 90
+# No questions between these hours (a start you scheduled still runs).
+quiet_hours = [23, 8]
+# Seconds between two questions; an unanswered one steps aside after ask_timeout_min minutes for an hour.
+ask_every = 90
+ask_timeout_min = 10
+# Hours between two task proposals.
+propose_every_h = 3
 """
 
 

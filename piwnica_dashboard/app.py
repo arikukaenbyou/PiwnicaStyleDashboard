@@ -135,6 +135,7 @@ class App:
                 if b.scene.dash is not None:
                     self.mascot.set_cutouts(b.scene.dash.rects.values())
         self.paused = False
+        self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits)
         self.dashboard_in_games = bool(disp.get('dashboard_in_games', True))
         fps = max(5, min(60, int(disp.get('fps', 30))))
         GLib.timeout_add(1000 // fps, self.tick)
@@ -184,6 +185,12 @@ class App:
                 b.click_through()
         return True
 
+    def claude_limits(self):
+        """The Claude limits the dashboard already polls (its claude panel), for Wise One's limit check."""
+        dash = next((b.scene.dash for b in self.boards if b.scene.dash is not None), None)
+        cl = ((dash.c.data if dash is not None else None) or {}).get('claude') or {}
+        return cl.get('limits') if isinstance(cl, dict) else None
+
     def cycle(self):
         """SIGUSR1: hide/show every window -- used by the click-through check."""
         for b in self.boards:
@@ -196,7 +203,7 @@ class App:
         dash = next((b.scene.dash for b in self.boards if b.scene.dash is not None), None)
         data = dash.c.data if dash is not None else None
         doc = health.snapshot(time.time(), self.started, __version__, self.paused, health.mascot_state(self.mascot),
-                              data or {})
+                              data or {}, wise_one=self.wise.status() if self.wise else None)
         try:
             health.write(self.health_path, doc)
         except OSError as e:
@@ -207,6 +214,71 @@ class App:
         health.remove(self.health_path)
         Gtk.main_quit()
         return False
+
+
+class WiseOneDriver:
+    """[wise_one]: Wise One asks in the character's speech bubble (wise_one.py decides what, the
+    collectors poll T3 Code and Vikunja in their own threads). Needs the character on screen."""
+
+    @classmethod
+    def start(cls, cfg, mascot, limits):
+        sec = cfg.get('wise_one') or {}
+        if not sec.get('enabled'):
+            return None
+        if mascot is None:
+            print(f'{TITLE}: wise one off, it needs the [mascot] character', flush=True)
+            return None
+        return cls(sec, mascot, limits)
+
+    def __init__(self, sec, mascot, limits):
+        from . import wise_one
+        from .collect.t3code import T3Collector
+        from .collect.vikunja import VikunjaCollector
+        self.mod, self.mascot, self.limits = wise_one, mascot, limits
+        self.wise = wise_one.WiseOne(sec, log=lambda s: print(s, flush=True))
+        self.t3 = T3Collector(sec.get('t3_home', '~/.t3'), interval=int(sec.get('t3_interval', 30)))
+        self.vik = (VikunjaCollector(sec['vikunja_url'], sec.get('token_file', ''), repos_dir=sec.get('repos_dir', '~/Projects'),
+                                     repos=sec.get('repos') or {}, due_days=sec.get('due_days', 2),
+                                     overdue_max_days=sec.get('overdue_max_days', 30), candidates=sec.get('candidates', 5),
+                                     interval=int(sec.get('vikunja_interval', 300)), skip_repos=sec.get('skip_repos') or ())
+                    if sec.get('vikunja_url') else None)
+        self.away = False
+        mascot.on_answer = self.on_answer
+        print(f'{TITLE}: wise one on: T3 Code' + (', Vikunja' if self.vik else ' (no vikunja_url)'), flush=True)
+        GLib.timeout_add_seconds(2, self.tick)
+
+    def tick(self):
+        m = self.mascot
+        if m.paused or not m.ready:  # a game runs: the questions wait (and do not time out)
+            self.away = True
+            return True
+        if self.away:
+            self.away = False
+            self.wise.resume()
+        self.wise.feed(t3=self.t3.sample(), vik=self.vik.sample() if self.vik else None, limits=self.limits())
+        test = self.mod.take_test(self.mod.ask_path())
+        if test:
+            self.wise.test(test)
+        q = self.wise.step()
+        if q is None:
+            m.unask()
+        else:
+            m.ask(q)
+        return True
+
+    def on_answer(self, qid, choice):
+        for kind, arg in self.wise.answer(qid, choice):
+            if kind == 'open' and arg:
+                try:
+                    subprocess.Popen(['xdg-open', arg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+                except OSError as e:
+                    print(f'{TITLE}: wise one: cannot open {arg}: {e}', flush=True)
+        self.mascot.unask()
+        self.tick()  # a follow-up question (the other model, a time) shows at once
+
+    def status(self):
+        return self.wise.status()
 
 
 def start_mascot(cfg, mon):
