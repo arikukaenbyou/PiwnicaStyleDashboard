@@ -25,6 +25,7 @@ package() {
     cp -r piwnica_dashboard "$pkgdir/usr/share/piwnica-dashboard/"
     install -Dm755 packaging/piwnica-dashboard "$pkgdir/usr/bin/piwnica-dashboard"
     install -Dm644 packaging/piwnica-dashboard.desktop "$pkgdir/etc/xdg/autostart/piwnica-dashboard.desktop"
+    install -Dm644 packaging/piwnica-dashboard.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/piwnica-dashboard.png"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

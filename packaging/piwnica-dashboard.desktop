@@ -2,6 +2,7 @@
 Type=Application
 Name=PiwnicaStyleDashboard
 Comment=Animated PCB desktop layer with a system dashboard
+Icon=piwnica-dashboard
 Exec=piwnica-dashboard run
 X-GNOME-Autostart-enabled=true
 NoDisplay=true

@@ -1,3 +1,5 @@
+<img src="packaging/piwnica-dashboard.png" width="96" align="right" alt="">
+
 # PiwnicaStyleDashboard
 
 An animated **PCB desktop layer** with a **system dashboard** for Arch Linux (X11): faint circuit

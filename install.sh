@@ -8,6 +8,7 @@ cd "$(dirname "$0")"
 SHARE="$HOME/.local/share/piwnica-dashboard"
 BIN="$HOME/.local/bin/piwnica-dashboard"
 AUTOSTART="$HOME/.config/autostart/piwnica-dashboard.desktop"
+ICON="$HOME/.local/share/icons/hicolor/256x256/apps/piwnica-dashboard.png"
 UNIT=piwnica-dashboard
 
 stop_running() {
@@ -18,7 +19,7 @@ stop_running() {
 
 if [ "${1:-}" = "--remove" ]; then
     stop_running
-    rm -rf "$SHARE" "$BIN" "$AUTOSTART"
+    rm -rf "$SHARE" "$BIN" "$AUTOSTART" "$ICON"
     echo "Removed. Config kept in ~/.config/piwnica-dashboard/."
     exit 0
 fi
@@ -48,6 +49,7 @@ install -d "$SHARE" "$(dirname "$BIN")" "$(dirname "$AUTOSTART")"
 cp -r piwnica_dashboard "$SHARE/"
 find "$SHARE" -name __pycache__ -prune -exec rm -rf {} +
 install -m755 packaging/piwnica-dashboard "$BIN"
+install -Dm644 packaging/piwnica-dashboard.png "$ICON"
 # Start command: $PIWNICA_LAUNCHER, else a custom Exec= already in the autostart entry (e.g. a
 # wrapper that fetches panel tokens first), else the plain launcher. A reinstall keeps the wrapper.
 EXEC="${PIWNICA_LAUNCHER:-}"
