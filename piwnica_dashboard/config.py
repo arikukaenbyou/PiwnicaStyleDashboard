@@ -35,7 +35,8 @@ DEFAULTS = {
     'mascot': {'enabled': False, 'model': '', 'core': '', 'libs': '', 'rect': 'auto', 'fps': 24,
                'zoom': 1.0, 'eyes': 0.2, 'reach': 700, 'fade': 0.0, 'idle_skip': [],
                'acts': ['gesture', 'emote', 'dance', 'idle'], 'act_every': [20, 60], 'act_skip': [],
-               'act_catalog': '', 'act_log': False, 'holdout_hide': [], 'under_panels': False, 'bubble': 'auto'},
+               'act_catalog': '', 'act_log': False, 'holdout_hide': [], 'under_panels': False, 'bubble': 'auto',
+               'in_games': False},
     'wise_one': {'enabled': False, 't3_home': '~/.t3', 't3': 't3', 't3_interval': 30,
                  't3_ask': ['question', 'plan', 'failed', 'finished'],
                  'vikunja_url': '', 'token_file': '~/.config/piwnica-dashboard/vikunja.token', 'vikunja_interval': 300,
@@ -208,9 +209,11 @@ interval = 60
 # model ships with this program: point at your own files.
 #   model = the .model3.json; core = live2dcubismcore.min.js (Cubism SDK for Web, Live2D licence);
 #   libs = a directory with pixi.min.js (pixi.js 6) and cubism4.min.js (pixi-live2d-display 0.4).
-# Hidden while a game or a fullscreen window runs. `piwnica-dashboard mascot-holdout <png>` writes
-# the character's outline as a holdout mask, so the traces and the panels keep off it.
+# Hidden while a game or a fullscreen window runs (in_games = true keeps her on the dashboard
+# monitor during a game; Wise One's questions still wait). `piwnica-dashboard mascot-holdout <png>`
+# writes the character's outline as a holdout mask, so the traces and the panels keep off it.
 enabled = false
+in_games = false
 model = ""
 core = ""
 libs = ""

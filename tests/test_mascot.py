@@ -267,6 +267,7 @@ class TestMascotConfig(unittest.TestCase):
         tpl = tomllib.loads(config_mod.TEMPLATE)['mascot']
         self.assertEqual(set(tpl), set(config_mod.DEFAULTS['mascot']))
         self.assertFalse(tpl['enabled'])
+        self.assertFalse(tpl['in_games'])  # hidden in games unless asked for
 
     def test_wise_one_off_by_default_and_template_keys_are_known(self):
         import tomllib

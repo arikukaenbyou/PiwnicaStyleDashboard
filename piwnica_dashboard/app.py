@@ -135,8 +135,9 @@ class App:
                 if b.scene.dash is not None:
                     self.mascot.set_cutouts(b.scene.dash.rects.values())
         self.paused = False
-        self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits)
+        self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits, lambda: self.paused)
         self.dashboard_in_games = bool(disp.get('dashboard_in_games', True))
+        self.mascot_in_games = bool((cfg.get('mascot') or {}).get('in_games', False))
         fps = max(5, min(60, int(disp.get('fps', 30))))
         GLib.timeout_add(1000 // fps, self.tick)
         GLib.timeout_add(1000, self.dash_tick)
@@ -173,7 +174,7 @@ class App:
         if fs == self.paused:
             return True
         self.paused = fs
-        if self.mascot is not None:  # decoration only: off for the whole game, also on the dashboard monitor
+        if self.mascot is not None and not self.mascot_in_games:  # off for the whole game unless [mascot] in_games
             self.mascot.pause(fs)
         for b in self.boards:
             if b.scene.dash is not None and self.dashboard_in_games:
@@ -221,20 +222,20 @@ class WiseOneDriver:
     collectors poll T3 Code and Vikunja in their own threads). Needs the character on screen."""
 
     @classmethod
-    def start(cls, cfg, mascot, limits):
+    def start(cls, cfg, mascot, limits, game=lambda: False):
         sec = cfg.get('wise_one') or {}
         if not sec.get('enabled'):
             return None
         if mascot is None:
             print(f'{TITLE}: wise one off, it needs the [mascot] character', flush=True)
             return None
-        return cls(sec, mascot, limits)
+        return cls(sec, mascot, limits, game)
 
-    def __init__(self, sec, mascot, limits):
+    def __init__(self, sec, mascot, limits, game=lambda: False):
         from . import wise_one
         from .collect.t3code import T3Collector
         from .collect.vikunja import VikunjaCollector
-        self.mod, self.mascot, self.limits = wise_one, mascot, limits
+        self.mod, self.mascot, self.limits, self.game = wise_one, mascot, limits, game
         self.wise = wise_one.WiseOne(sec, log=lambda s: print(s, flush=True))
         self.t3 = T3Collector(sec.get('t3_home', '~/.t3'), interval=int(sec.get('t3_interval', 30)))
         self.vik = (VikunjaCollector(sec['vikunja_url'], sec.get('token_file', ''), repos_dir=sec.get('repos_dir', '~/Projects'),
@@ -249,7 +250,7 @@ class WiseOneDriver:
 
     def tick(self):
         m = self.mascot
-        if m.paused or not m.ready:  # a game runs: the questions wait (and do not time out)
+        if m.paused or not m.ready or self.game():  # a game runs: the questions wait (and do not time out)
             self.away = True
             return True
         if self.away:
