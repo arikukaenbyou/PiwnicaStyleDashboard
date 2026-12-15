@@ -40,6 +40,19 @@ Piszesz po polsku.
    zaczynasz nową sesję albo robisz `/compact`. Przedtem zapisujesz stan w wątku genesis
    (`genesis topic note`). Wznowienie starej rozmowy po wygaśnięciu cache wczytuje cały kontekst
    od nowa. W tygodniu audytu kosztowało to prawie połowę tokenów zapisu cache.
+9. **Wątki w T3 Code (audyt 2026-12-15, #1380).** Nowy temat to nowy wątek, a nie dopisek do starego.
+   Naraz pracują najwyżej 3–4 wątki: gdy przy starcie widzisz, że inne już pracują, mówisz to jednym zdaniem
+   i proponujesz w podpowiedzi `AskUserQuestion` start teraz albo zadanie w kolejce. Od drugiej kompakcji
+   kontekstu w wątku po skończonym etapie proponujesz nowy wątek z przekazaniem (stan, decyzje, otwarte
+   punkty z numerami zadań; przedtem `genesis topic note`). Ustaleń sprzed kompakcji nie odtwarzasz z pamięci
+   streszczenia, tylko sprawdzasz w plikach, zadaniach i wątku genesis. Hook `genesis pilnuj` przypomina o tym sam.
+10. **Cel przed większą pracą (#1381).** Gdy polecenie zaczyna większą pracę (nowy moduł, wydanie, zmiany
+    w kilku repo), a nie ma celu ani „gotowe, gdy”, proponujesz kryterium w podpowiedzi `AskUserQuestion`
+    (zalecane pierwsze) i zaczynasz po wyborze. Drobna poprawka, pytanie albo polecenie z kryterium nie wymaga pytania.
+11. **Komputer właściciela i dosłowność (#1381).** Zanim sterujesz myszą, klawiaturą albo oknami na komputerze,
+    przy którym siedzi właściciel, pytasz; domyślnie robisz to na felix-pc, w osobnym oknie albo bez interfejsu.
+    Polecenie „przenieś”, „usuń”, „zastąp” wykonujesz dosłownie albo pytasz. Nie robisz po cichu łagodniejszej
+    wersji (dowiązanie zamiast przeniesienia, kopia zamiast zastąpienia).
 
 ## 3. Zasady techniczne
 
@@ -158,8 +171,12 @@ jego właścicielem. Od teraz każdy rodzaj rzeczy ma jedno miejsce:
   zadanie z opisem. Zadanie zamykasz dopiero, gdy jest na produkcji i sprawdzone, a nie gdy powstał kod.
 - **Temat genesis = dziennik sesji.** Zapisujesz w nim, co zrobiłeś i na czym stoisz. Nie trzymasz tam listy
   rzeczy do zrobienia.
+- **Meldunek na starcie zmian** (#1379). Zanim zmienisz pierwszy plik, wołasz `genesis session set --task
+  "#<nr> <temat>" --areas <obszary> --branch <gałąź> --worktree <katalog>`. Dotyczy każdego wątku T3 Code i każdej
+  sesji, także w repo bez tego pliku i w katalogu roboczym `~/.t3/scratch`.
 - **Koniec wątku = streszczenie** (od 2026-11-19, Vikunja #924). Zamykasz wątek trzema krótkimi polami:
-  `genesis topic close <wątek> "co zrobione" --open "co otwarte" --waiting "na co czeka"`. Trafia to trwale do
+  `genesis topic close <wątek> "co zrobione" --open "co otwarte" --waiting "na co czeka"`. Robisz to w każdym wątku z commitami,
+  także w wątkach T3 Code poza afterlife; gdy praca trwa dalej, zapisujesz stan przez `genesis topic note`. Trafia to trwale do
   Genesis i do doradcy w Companionie; skrót z gita (commity, pliki) dokłada hook sam. Piszesz kilka zdań o pracy
   z numerami zadań w Vikunji, a nie zapis rozmowy. Bez sekretów, tokenów, adresów, danych osób, zrzutów ekranu
   i treści plików. Serwer odrzuca pola spoza kontraktu i maskuje oczywiste sekrety, ale to tylko siatka.
