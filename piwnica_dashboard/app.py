@@ -236,6 +236,7 @@ class WiseOneDriver:
         from .collect.t3code import T3Collector
         from .collect.vikunja import VikunjaCollector
         self.mod, self.mascot, self.limits, self.game = wise_one, mascot, limits, game
+        self.ask_in_games = bool(sec.get('in_games', False))
         self.wise = wise_one.WiseOne(sec, log=lambda s: print(s, flush=True))
         self.t3 = T3Collector(sec.get('t3_home', '~/.t3'), interval=int(sec.get('t3_interval', 30)))
         self.vik = (VikunjaCollector(sec['vikunja_url'], sec.get('token_file', ''), repos_dir=sec.get('repos_dir', '~/Projects'),
@@ -256,7 +257,7 @@ class WiseOneDriver:
         test = self.mod.take_test(self.mod.ask_path())
         if test:
             self.wise.test(test)
-        if self.game():  # a game runs and she stays ([mascot] in_games): only a test question shows
+        if self.game() and not self.ask_in_games:  # she stays ([mascot] in_games), the questions wait: only a test shows
             self.away = True
             q = self.wise.test_question()
             m.ask(q) if q is not None else m.unask()
