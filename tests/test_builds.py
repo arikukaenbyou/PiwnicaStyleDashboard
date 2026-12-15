@@ -11,7 +11,7 @@ from piwnica_dashboard.collect import builds
 from piwnica_dashboard.collector import DemoCollector
 from piwnica_dashboard.draw import Dashboard
 
-TOKEN = '9c61a243e70d59fd71994cc016d7d82ce0f973e3'
+TOKEN = 'fake-forgejo-token-for-tests'  # nigdy prawdziwy klucz
 
 RUNS_LUNETA = {
     'workflow_runs': [
