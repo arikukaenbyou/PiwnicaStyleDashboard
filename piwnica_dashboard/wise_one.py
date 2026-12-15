@@ -441,6 +441,16 @@ class WiseOne:
         with self.lock:
             self.shown_at = self.clock() if now is None else now
 
+    def test_question(self, now=None):
+        """The test question (`wise-one --ask-test`) while it stands, else None: during a game the
+        others wait, a test the owner asked for shows anyway."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            q = self.current
+            if q is None or q['kind'] != 'test' or now - self.shown_at > float(self.sec.get('ask_timeout_min', 10)) * 60:
+                return None
+            return q
+
     def step(self, now=None):
         """The question to show now (the same dict while it stands), or None. Also starts what is due."""
         now = self.clock() if now is None else now

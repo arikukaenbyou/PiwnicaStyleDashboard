@@ -250,16 +250,21 @@ class WiseOneDriver:
 
     def tick(self):
         m = self.mascot
-        if m.paused or not m.ready or self.game():  # a game runs: the questions wait (and do not time out)
+        if m.paused or not m.ready:  # hidden for a game: the questions wait (and do not time out)
             self.away = True
+            return True
+        test = self.mod.take_test(self.mod.ask_path())
+        if test:
+            self.wise.test(test)
+        if self.game():  # a game runs and she stays ([mascot] in_games): only a test question shows
+            self.away = True
+            q = self.wise.test_question()
+            m.ask(q) if q is not None else m.unask()
             return True
         if self.away:
             self.away = False
             self.wise.resume()
         self.wise.feed(t3=self.t3.sample(), vik=self.vik.sample() if self.vik else None, limits=self.limits())
-        test = self.mod.take_test(self.mod.ask_path())
-        if test:
-            self.wise.test(test)
         q = self.wise.step()
         if q is None:
             m.unask()

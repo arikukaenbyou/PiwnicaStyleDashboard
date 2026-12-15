@@ -333,6 +333,14 @@ class TestWiseOne(unittest.TestCase):
         self.assertEqual(w.answer(q['id'], 'ok'), [])
         self.assertEqual(w.answer('stale-id', 'ok'), [])
 
+    def test_test_question_alone_shows_during_a_game(self):
+        w = self.make()
+        w.feed(t3={'items': [t3_item()]})
+        self.assertIsNone(w.test_question(NOON))  # a real question is not a test
+        w.test('Hej', NOON)
+        self.assertEqual(w.test_question(NOON + 60)['text'], 'Hej')
+        self.assertIsNone(w.test_question(NOON + 11 * 60))  # unanswered: gone after ask_timeout_min
+
     def test_state_file_is_json_and_pruned(self):
         w = self.make()
         w.hush('t3:old', 'r', NOON - 1)
