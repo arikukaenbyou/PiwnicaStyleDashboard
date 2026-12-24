@@ -45,6 +45,12 @@ class TestHealth(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         health.remove(path)  # already gone: no error
 
+    def test_wise_one_field_only_when_on(self):
+        doc = health.snapshot(1000.0, 900.0, '0.1.0', False, 'ready', {}, pid=1)
+        self.assertNotIn('wise_one', doc)
+        w = {'asking': 't3:a', 'scheduled': 1, 'error': None}
+        self.assertEqual(health.snapshot(1000.0, 900.0, '0.1.0', False, 'ready', {}, pid=1, wise_one=w)['wise_one'], w)
+
     def test_default_path(self):
         self.assertEqual(health.default_path({'XDG_RUNTIME_DIR': '/run/user/1000'}),
                          '/run/user/1000/piwnica-dashboard/health.json')

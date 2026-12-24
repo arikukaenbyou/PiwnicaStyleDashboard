@@ -5,7 +5,7 @@ Looks for the launchers' own markers in /proc: Steam's `reaper SteamLaunch` (nat
 games), Lutris' `lutris-wrapper`, gamescope, and any Windows program under Wine/Proton
 (Heroic, plain wine) that is not one of Wine's own background services. A game store left open
 on its own (Battle.net in Lutris, often all day in the tray) is not a game: its game shows up as
-its own .exe (Wow.exe) once it starts.
+its own .exe (Wow.exe) once it starts. A native Linux binary named *.exe (opencode) is not Wine.
 """
 import os
 
@@ -55,6 +55,15 @@ def game_running(proc='/proc'):
         if marked(cmd) and not lutris_launcher(cmd):
             return True
         exe = cmd.split(b'\0', 1)[0].replace(b'\\', b'/').rsplit(b'/', 1)[-1].decode(errors='ignore').lower()
-        if exe.endswith('.exe') and exe not in WINE_SERVICES:
+        if exe.endswith('.exe') and exe not in WINE_SERVICES and not native(f'{proc}/{pid}'):
             return True
     return False
+
+
+def native(pid_dir):
+    """A Linux program that only has an .exe name (opencode's CLI): its own file is the .exe.
+    Wine runs every Windows program under its preloader, so there the binary is wine*-preloader."""
+    try:
+        return os.readlink(f'{pid_dir}/exe').lower().endswith('.exe')
+    except OSError:
+        return False

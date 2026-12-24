@@ -91,13 +91,16 @@ and **keeps off the character on your wallpaper** (holdout mask).
   Updates are installed only in the ariku.pl panel (SYSTEM → Updater). `piwnica-dashboard updater` (and
   `scripts/update-homelab.py`, kept for old habits) prints the status; the script no longer runs its own
   plan/apply over SSH -- two apt runners on the same hosts could not see each other's runs.
-- **Claude panel** — the plan limits Claude Code's `/usage` shows: the 5-hour session and the week, with live
-  reset countdowns, extra usage when enabled, the week split by product, plus the 5h and weekly limits of the
-  `228` and `228-2` CLIProxyAPI (Antigravity) accounts (`proxy_host = "auto"`, from `ARIKU_GEMINI_URL` in
-  `~/.claude/settings.json`) and ChatGPT / Codex limits (`~/.codex/auth.json`). It reads Claude Code's OAuth token
-  from `~/.claude/.credentials.json` (read-only, never refreshed here -- that would log Claude Code out) and asks
-  `api.anthropic.com/api/oauth/usage` every minute. The endpoint is not documented and may change; an expired
-  token (no Claude Code use for ~8 h) keeps the last numbers on screen. `piwnica-dashboard claude` prints them.
+- **AI limits panel** — every AI plan limit in one place, with live reset countdowns: Claude Code's 5-hour
+  session, the shared week, the scoped per-model weeks (`week sonnet` and the like, with their share of the
+  weekly allowance) and extra usage when enabled, the local Antigravity CLI (`agy usage --json` — the same
+  login T3 Code's `antigravity` provider uses; `antigravity = "auto"` finds `~/.local/bin/agy` or
+  `~/.gemini/bin/agy`, `""` turns it off) with a group per account, the optional `228` and `228-2` CLIProxyAPI
+  accounts (`proxy_host`, `""` turns them off), plus ChatGPT / Codex (`~/.codex/auth.json`) and GitHub Copilot
+  monthly quotas. It reads Claude Code's OAuth token from `~/.claude/.credentials.json` (read-only, never
+  refreshed here -- that would log Claude Code out) and asks `api.anthropic.com/api/oauth/usage` every minute.
+  The endpoint is not documented and may change; an expired token (no Claude Code use for ~8 h) keeps the last
+  numbers on screen. `piwnica-dashboard claude` prints them.
 - **Builds panel (Forgejo Actions)** — monitors long-running CI/CD builds on Forgejo (`git.ariku.pl`),
   specifically projects like `afterlife`, `luneta` and `companion_app` (Android). It shows their current progress
   (running stage, elapsed time, progress bar with sweeping beam animation, queued jobs) and detected versions/tags.
@@ -236,6 +239,34 @@ places, and `under_panels = true` shapes the character's window around the panel
 `piwnica-dashboard mascot-act heart_hands love` makes the running character play those motions and
 expressions now, in turn (any motion group or expression name of the model).
 
+### The character asks (optional)
+
+With `[wise_one] enabled = true` the character asks you things in a speech bubble over its head; only the
+bubble takes clicks, the rest of its window still lets them through. One question at a time, a pause between two,
+none in `quiet_hours`; one left unanswered for 10 minutes steps aside for an hour. It asks about:
+
+- **T3 Code threads that wait for you:** a question or an approval, a plan to accept, a failed run, a finished run
+  you have not opened. Read from T3 Code's state database, read-only, in a few milliseconds: the `t3` CLI would
+  cost almost a second of CPU per call. *Otwórz* opens the thread.
+- **Vikunja due dates** that are near (`due_days`) or past. Needs `vikunja_url` and an API token in `token_file`;
+  nothing is written to Vikunja.
+- **Which task to hand to an agent, when, and on which model.** A task whose description says `Kto bierze: sesja
+  w repo <repo> (<host>)`, for a git repo in `repos_dir` on this host and not taken yet, is judged once by a short
+  `claude -p` call on Sonnet (no tools, no MCP, no settings): is it ready for an agent, and does it need Opus? You
+  pick a time (`slots`) or switch the model; at that time `t3 thread start` starts a thread for it in a new
+  worktree (Sonnet 5.5 medium or Opus 5.5 high, see `[wise_one.models.*]`). If the week's Claude limit for that
+  model is at `limit_gate`% or more, or the start is late (the dashboard was off), it asks first.
+
+```sh
+piwnica-dashboard wise-one            # what it would ask about now, the verdicts, the scheduled starts
+piwnica-dashboard wise-one --triage   # judge the candidates without a verdict now
+piwnica-dashboard wise-one --ask-test # a test question in the running bubble
+piwnica-dashboard wise-one --cancel 943
+```
+
+Its state (answers, snoozes, verdicts, scheduled starts) is kept in `~/.local/state/piwnica-dashboard/wise-one.json`.
+Polling costs ~8 ms of CPU a minute.
+
 ### Health file (for a watcher)
 
 Every 10 s the running dashboard rewrites `$XDG_RUNTIME_DIR/piwnica-dashboard/health.json` (tmpfs): its pid,
@@ -306,6 +337,11 @@ kliknięcia i omija postać na tapecie (maska holdout).
   i odsiewa te, które krawędź okna by ucięła (powtórz po zmianie modelu, `rect` albo `zoom`).
   Szeroką część modelu (np. ogon) można schować za panelami: `holdout_hide` pomija ją w masce układu,
   a `under_panels = true` wycina panele z okna postaci.
+- **Wise One pyta (`[wise_one]`):** postać zadaje pytania w dymku nad głową. Kliknięcia łapie tylko dymek.
+  Pyta o wątki T3 Code czekające na Ciebie (pytanie, zgoda, plan, błąd, nieobejrzany koniec), o terminy z Vikunji
+  i o to, które zadanie dać agentowi, kiedy i jakim modelem: Sonnet 5.5, a Opus 5.5 przy trudnym (ocena krótkim
+  `claude -p` na Sonnecie). O wybranej porze sama odpala wątek T3 w nowym worktree. Przy prawie zużytym limicie
+  tygodnia pyta jeszcze raz. Do Vikunji nic nie pisze. `piwnica-dashboard wise-one` pokazuje, o co by zapytała.
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.
   Miejsce, które dotyka postaci, wychodzi poza ekran albo nachodzi na inny panel, jest pomijane.
 - **Licencja:** MIT tylko dla kodu. Postać **Wise One** (imię, wizerunek, grafiki, model Live2D) jest chroniona,

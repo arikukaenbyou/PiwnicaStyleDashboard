@@ -1,4 +1,4 @@
-"""piwnica-dashboard run | detect | screenshot | inventory | updates"""
+"""piwnica-dashboard run | detect | screenshot | inventory | updates | wise-one"""
 import argparse
 import os
 import sys
@@ -42,12 +42,14 @@ def cmd_detect(cfg):
               f'{pc.state.sec_per_pkg():.2f} s/package, last -Syu {last["pkgs"] if last else 0} packages; '
               f'pending via: {tools}')
     if cfg.get('claude', {}).get('enabled', True):
-        from .collect.claude import read_codex_credentials, read_credentials, resolve_proxy_host
+        from .collect.claude import read_codex_credentials, read_credentials, resolve_antigravity_cli, resolve_proxy_host
         cl = cfg.get('claude', {})
         cr = read_credentials(cl.get('credentials', '~/.claude/.credentials.json'))
         ph = resolve_proxy_host(cl.get('proxy_host', 'auto'))
+        ag = resolve_antigravity_cli(cl.get('antigravity', 'auto'))
         cx = read_codex_credentials(cl.get('codex_credentials', '~/.codex/auth.json'))
         print(f'claude:    {"login found, plan " + str(cr["plan"]) if cr else "no Claude Code login"}'
+              f'{", antigravity (agy): " + ag if ag else ""}'
               f'{", 228/228-2: configured" if ph else ""}'
               f'{", chatgpt: login found" if cx else ""}')
     if cfg.get('builds', {}).get('enabled', True):
@@ -248,6 +250,7 @@ def cmd_claude(cfg, as_json=False):
         proxy_host=cl.get('proxy_host', 'auto'),
         ssh_user=cl.get('ssh_user', 'root'),
         pool=cl.get('pool', 'auto'),
+        antigravity_cli=cl.get('antigravity', 'auto'),
         codex_credentials=cl.get('codex_credentials', '~/.codex/auth.json'),
         copilot=bool(cl.get('copilot', True)),
     ).sample()
@@ -267,7 +270,9 @@ def cmd_claude(cfg, as_json=False):
             print(f'{hdr}:')
         lbl = lim.get('short_label') or lim['label']
         reset = f'  resets {fmt_at(lim["resets_at"])} (in {fmt_left(lim["resets_at"] - now)})' if lim.get('resets_at') else ''
-        print(f'  {lbl:<12} {lim["pct"]:>4.0f}%{reset}' + (f'  ({lim["severity"]})' if lim['severity'] != 'normal' else ''))
+        sh = lim.get('share')
+        share = f'  ({sh["used"]:g}/{sh["allowance"]:g} of the week)' if sh else ''
+        print(f'  {lbl:<12} {lim["pct"]:>4.0f}%{reset}{share}' + (f'  ({lim["severity"]})' if lim['severity'] != 'normal' else ''))
     if data.get('extra'):
         print(f'  extra usage  {data["extra"]["pct"] or 0:>4.0f}%')
     if data.get('breakdown'):
@@ -317,6 +322,55 @@ def cmd_mascot_act(args):
     return 0
 
 
+def cmd_wise_one(args, cfg):
+    """What Wise One would ask about, the triage verdicts and the scheduled starts; --ask-test, --cancel, --triage."""
+    import time
+
+    from . import wise_one
+    from .collect import t3code
+    from .collect.vikunja import VikunjaCollector
+    sec = cfg.get('wise_one') or {}
+    if args.ask_test is not None:
+        wise_one.request_test(args.ask_test or 'Test dymka: klik w przycisk trafia do logu dashboardu.')
+        print(f'piwnica-dashboard: asked the running character to show a test question ({wise_one.ask_path()})')
+        return 0
+    w = wise_one.WiseOne(sec, log=lambda s: None)
+    if args.cancel is not None:
+        ok = w.cancel(args.cancel)
+        print(f'#{args.cancel}: ' + ('start cancelled' if ok else 'nothing scheduled'))
+        return 0 if ok else 1
+    now = time.time()
+    t3 = t3code.waiting(sec.get('t3_home', '~/.t3'))
+    print(f'T3 Code: {len(t3["items"])} waiting' + (f' ({t3["error"]})' if t3.get('error') else ''))
+    for it in t3['items']:
+        print(f'  {it["kind"]:<9} {it["project"][:24]:<24} {it["title"][:70]}')
+    if not sec.get('vikunja_url'):
+        print('Vikunja: off ([wise_one] vikunja_url)')
+    else:
+        vik = VikunjaCollector(sec['vikunja_url'], sec.get('token_file', ''), repos_dir=sec.get('repos_dir', '~/Projects'),
+                               repos=sec.get('repos') or {}, due_days=sec.get('due_days', 2),
+                               overdue_max_days=sec.get('overdue_max_days', 30), candidates=sec.get('candidates', 5),
+                               skip_repos=sec.get('skip_repos') or (), background=False).sample()
+        if vik.get('error'):
+            print(f'Vikunja: {vik["error"]}')
+        for d in vik['due']:
+            print(f'  due  #{d["id"]:<5} {wise_one.fmt_when(d["due"], now):<16} {"OVERDUE " if d["overdue"] else ""}{d["title"][:60]}')
+        for c in vik['candidates']:
+            v = w.st['triage'].get(str(c['id']))
+            if args.triage and (not v or v.get('updated') != c.get('updated')):
+                v = dict(w.triager(c), updated=c.get('updated'), at=now)
+                w.st['triage'][str(c['id'])] = v
+                w.save()
+            verdict = (f'{v["model"]}{"" if v.get("ready", True) else ", not ready"}: {v.get("reason") or ""}'
+                       if v else 'not judged yet (--triage)')
+            print(f'  task #{c["id"]:<5} {c["repo"][:20]:<20} {c["title"][:50]}\n               -> {verdict}')
+    for s in w.st['scheduled']:
+        print(f'scheduled #{s["id"]} {wise_one.fmt_when(s["at"], now)} on {s["model"]}: {s["title"][:60]}')
+    for x in w.st['launched'][-5:]:
+        print(f'started  #{x["task"]} {wise_one.fmt_when(x["at"], now)} on {x["model"]}: thread {x["thread"]}')
+    return 0
+
+
 def cmd_mascot(args, cfg):
     from . import mascot
     from .app import monitors
@@ -357,6 +411,10 @@ def main(argv=None):
     sub.add_parser('mascot-acts', help='play every [mascot] motion once and leave out the ones the window cuts off')
     ma = sub.add_parser('mascot-act', help='the running character plays these motions/expressions now (e.g. heart_hands love)')
     ma.add_argument('names', nargs='+')
+    wo = sub.add_parser('wise-one', help='what Wise One asks about: T3 Code, Vikunja due dates, tasks and their model')
+    wo.add_argument('--ask-test', nargs='?', const='', metavar='TEXT', help='show a test question in the running bubble')
+    wo.add_argument('--cancel', type=int, metavar='TASK', help='cancel the scheduled start of a Vikunja task')
+    wo.add_argument('--triage', action='store_true', help='judge the candidates without a verdict now (claude -p)')
     sc = sub.add_parser('screenshot', help='render one frame to a PNG (no window needed)')
     sc.add_argument('out')
     sc.add_argument('--size', default='1200x1920')
@@ -383,6 +441,8 @@ def main(argv=None):
         return cmd_builds(cfg, args.json)
     if args.cmd == 'mascot-act':
         return cmd_mascot_act(args)
+    if args.cmd == 'wise-one':
+        return cmd_wise_one(args, cfg)
     if args.cmd in ('mascot-holdout', 'mascot-acts'):
         return cmd_mascot(args, cfg)
     try:

@@ -102,10 +102,47 @@ def page_html(paths, w, h, sec):
            'zoom': float(sec.get('zoom', 1.0)), 'eyes': float(sec.get('eyes', 0.2)),
            'reach': max(1.0, float(sec.get('reach', 700))),
            'fade': max(0.0, min(1.0, float(sec.get('fade', 0.0)))),
-           'acts': acts(paths['model'], sec, (w, h)),
+           'acts': acts(paths['model'], sec, (w, h)), 'bubble': bubble_box(sec),
            **{k: 'file://' + p for k, p in paths.items()}}
     with open(PAGE, encoding='utf-8') as f:
         return f.read().replace('/*CONFIG*/{}', json.dumps(cfg))
+
+
+def bubble_box(sec):
+    """[mascot] bubble = [x, y, width] of Wise One's speech bubble in window pixels, or "auto"
+    (centred, at the top, 560 px wide): {'x', 'y', 'w'} for the page, x None = centred."""
+    b = sec.get('bubble', 'auto')
+    if isinstance(b, (list, tuple)) and len(b) == 3:
+        try:
+            x, y, w = (int(v) for v in b)
+            return {'x': max(0, x), 'y': max(0, y), 'w': max(200, w)}
+        except (TypeError, ValueError):
+            pass
+    return {'x': None, 'y': 8, 'w': 560}
+
+
+def parse_bubble(msg):
+    """'bubble:x,y,w,h' from the page -> [x, y, w, h], or None for an empty / broken one."""
+    try:
+        x, y, w, h = (int(float(v)) for v in msg.partition(':')[2].split(','))
+    except ValueError:
+        return None
+    return [max(0, x), max(0, y), w, h] if w > 0 and h > 0 else None
+
+
+def parse_answer(msg):
+    """'answer:["<question id>", "<choice>"]' -> (qid, choice), or None."""
+    try:
+        qid, choice = json.loads(msg.partition(':')[2])
+    except (ValueError, TypeError):
+        return None
+    return str(qid), str(choice)
+
+
+def ask_js(q):
+    """JS showing question q (wise_one.WiseOne.step()) in the bubble."""
+    slim = {k: q.get(k) for k in ('id', 'head', 'text', 'choices')}
+    return f'bubble.ask({json.dumps(slim, ensure_ascii=False)})'
 
 
 def _box(a, r):
@@ -189,6 +226,9 @@ class Mascot(Gtk.Window):
         self.view.load_html(page_html(paths, w, h, sec), 'file:///')
 
         self.cut = []  # [x, y, w, h] in window pixels where the window shows nothing (set_cutouts)
+        self.bubble = None  # [x, y, w, h] of the speech bubble while it asks: the only part that takes clicks
+        self.asking = None  # id of the question on screen
+        self.on_answer = None  # callback(question id, choice)
         self.ready = False
         self.error = None  # the page's last "error: …" message (health.py reports it)
         self.on_ready = None
@@ -202,16 +242,36 @@ class Mascot(Gtk.Window):
         GLib.timeout_add_seconds(1, self.poll_act)
 
     def click_through(self, *_):
-        self.input_shape_combine_region(cairo.Region())
+        """No clicks anywhere -- except on the speech bubble while it asks something."""
+        take = cairo.Region(cairo.RectangleInt(*self.bubble)) if self.bubble else cairo.Region()
+        self.input_shape_combine_region(take)
         win = self.get_window()
         if win is not None:
-            win.input_shape_combine_region(cairo.Region(), 0, 0)
+            win.input_shape_combine_region(take, 0, 0)
             if self.cut:
                 shown = cairo.Region(cairo.RectangleInt(0, 0, self.rect[2], self.rect[3]))
                 for x, y, w, h in self.cut:
                     shown.subtract(cairo.RectangleInt(x, y, w, h))
+                if self.bubble:  # the bubble stands over the panels
+                    shown.union(cairo.RectangleInt(*self.bubble))
                 win.shape_combine_region(shown, 0, 0)
         return False
+
+    def ask(self, q):
+        """Shows question q (wise_one) in the bubble; the same question again changes nothing."""
+        if not self.ready or q['id'] == self.asking:
+            return
+        self.asking = q['id']
+        self.js(ask_js(q))
+
+    def unask(self):
+        if self.asking is None:
+            return
+        self.asking = None
+        if self.ready:
+            self.js('bubble.unask()')
+        self.bubble = None
+        self.click_through()
 
     def set_cutouts(self, panels):
         """[mascot] under_panels: the dashboard panels ({name: (x, y, w, h)} on the monitor) show
@@ -221,6 +281,15 @@ class Mascot(Gtk.Window):
 
     def on_message(self, _ucm, result):
         msg = result.get_js_value().to_string()
+        if msg.startswith('bubble:'):
+            self.bubble = parse_bubble(msg) if self.asking else None
+            self.click_through()
+            return
+        if msg.startswith('answer:'):
+            a = parse_answer(msg)
+            if a and a[0] == self.asking and self.on_answer:
+                self.on_answer(*a)
+            return
         self.log(f'piwnica-dashboard: mascot {msg}')
         if msg.startswith('error'):
             self.error = msg.partition(':')[2].strip() or msg

@@ -26,7 +26,7 @@ DEFAULTS = {
     'updates': {'enabled': True, 'show_ok': False, 'focus': 'security', 'interval': 300, 'status_enabled': True,
                 'status_token_file': '~/.config/piwnica-dashboard/updater-status.token'},
     'claude': {'enabled': True, 'credentials': '~/.claude/.credentials.json', 'interval': 60,
-               'proxy_host': 'auto', 'ssh_user': 'root', 'pool': 'auto',
+               'antigravity': 'auto', 'proxy_host': 'auto', 'ssh_user': 'root', 'pool': 'auto',
                'codex_credentials': '~/.codex/auth.json', 'copilot': True},
     'builds': {'enabled': True, 'forgejo_url': 'https://git.ariku.pl',
                'token_file': '~/.config/piwnica-dashboard/forgejo.token',
@@ -35,7 +35,17 @@ DEFAULTS = {
     'mascot': {'enabled': False, 'model': '', 'core': '', 'libs': '', 'rect': 'auto', 'fps': 24,
                'zoom': 1.0, 'eyes': 0.2, 'reach': 700, 'fade': 0.0, 'idle_skip': [],
                'acts': ['gesture', 'emote', 'dance', 'idle'], 'act_every': [20, 60], 'act_skip': [],
-               'act_catalog': '', 'act_log': False, 'holdout_hide': [], 'under_panels': False},
+               'act_catalog': '', 'act_log': False, 'holdout_hide': [], 'under_panels': False, 'bubble': 'auto',
+               'in_games': False},
+    'wise_one': {'enabled': False, 't3_home': '~/.t3', 't3': 't3', 't3_interval': 30,
+                 't3_ask': ['question', 'plan', 'failed', 'finished'],
+                 'vikunja_url': '', 'token_file': '~/.config/piwnica-dashboard/vikunja.token', 'vikunja_interval': 300,
+                 'due_days': 2, 'overdue_max_days': 30, 'repos_dir': '~/Projects', 'repos': {}, 'skip_repos': [],
+                 'candidates': 5,
+                 'claude': 'claude', 'triage_model': 'claude-sonnet-5-5', 'triage_daily': 10,
+                 'slots': ['teraz', '20:00', 'jutro 9:00'], 'models': {}, 'limit_gate': 90, 'late_minutes': 20,
+                 'quiet_hours': [23, 8], 'in_games': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
+                 'propose_every_h': 3, 'skip_task_h': 24},
 }
 
 TEMPLATE = """\
@@ -173,13 +183,17 @@ repos = ["afterlife", "luneta", "companion_app"]
 interval = 30
 
 [claude]
-# Claude plan limits (5h session, week, extra usage), the numbers Claude Code's /usage shows,
-# plus the 228 and 228-2 CLIProxyAPI accounts when proxy_host is set ("auto" reads the host from
-# ARIKU_GEMINI_URL in ~/.claude/settings.json; "" turns the remote accounts off).
+# AI plan limits: Claude Code's 5h session, the shared week, the scoped per-model weeks and extra usage,
+# plus the local Antigravity CLI (the same `agy` login T3 Code uses) with a group per account, so it is clear
+# which account still has quota. antigravity "auto" finds ~/.local/bin/agy or ~/.gemini/bin/agy ("" turns it
+# off); proxy_host adds the 228/228-2 CLIProxyAPI accounts ("auto" reads the host from ARIKU_GEMINI_URL in
+# ~/.claude/settings.json; "" turns them off). Also ChatGPT / Codex and GitHub Copilot.
 # Reads Claude Code's OAuth token from `credentials` (read-only, never refreshed here) and asks
 # api.anthropic.com/api/oauth/usage -- an undocumented endpoint, the panel says so when it changes.
 enabled = true
 credentials = "~/.claude/.credentials.json"
+# Local Antigravity CLI (`agy usage --json`): "auto", a path, or "".
+antigravity = "auto"
 codex_credentials = "~/.codex/auth.json"
 # GitHub Copilot monthly quotas, with the GitHub CLI's login (`gh auth token`); false turns them off.
 copilot = true
@@ -195,9 +209,11 @@ interval = 60
 # model ships with this program: point at your own files.
 #   model = the .model3.json; core = live2dcubismcore.min.js (Cubism SDK for Web, Live2D licence);
 #   libs = a directory with pixi.min.js (pixi.js 6) and cubism4.min.js (pixi-live2d-display 0.4).
-# Hidden while a game or a fullscreen window runs. `piwnica-dashboard mascot-holdout <png>` writes
-# the character's outline as a holdout mask, so the traces and the panels keep off it.
+# Hidden while a game or a fullscreen window runs (in_games = true keeps her on the dashboard
+# monitor during a game; Wise One's questions still wait). `piwnica-dashboard mascot-holdout <png>`
+# writes the character's outline as a holdout mask, so the traces and the panels keep off it.
 enabled = false
+in_games = false
 model = ""
 core = ""
 libs = ""
@@ -237,6 +253,52 @@ holdout_hide = []
 # The dashboard panels show through the character wherever they overlap it (a tail, a wide gesture):
 # the character stands behind them instead of over them.
 under_panels = false
+# [x, y, width] of the speech bubble ([wise_one]) in the character's window, or "auto" (top, centred).
+bubble = "auto"
+
+[wise_one]
+# The character asks in a speech bubble (only the bubble takes clicks): T3 Code threads that wait for
+# you, Vikunja due dates that are near or past, and which task to hand to an agent -- when, and on which
+# model. At the chosen time a T3 Code thread is started for the task in a new worktree. Needs [mascot].
+enabled = false
+# T3 Code's data directory (its state database is read, read-only) and its CLI (to start threads).
+t3_home = "~/.t3"
+t3 = "t3"
+# What counts as waiting: "question" (a question or an approval), "plan" (a plan to accept),
+# "failed", "finished" (a finished run you have not opened yet).
+t3_ask = ["question", "plan", "failed", "finished"]
+# Vikunja: "" = off. token_file holds an API token (chmod 600); read-only use.
+vikunja_url = ""
+token_file = "~/.config/piwnica-dashboard/vikunja.token"
+# Due dates up to this many days ahead; ones overdue for longer than overdue_max_days are left alone.
+due_days = 2
+overdue_max_days = 30
+# A task an agent may take says "Kto bierze: sesja w repo <name> (<host>)": <name> is a git repo in
+# repos_dir, or a key in repos = { name = "/path" }. skip_repos: repos worked on on another machine.
+repos_dir = "~/Projects"
+skip_repos = []
+# Triage: `claude -p` on this model judges whether a task is ready and needs Opus; at most triage_daily a day.
+claude = "claude"
+triage_model = "claude-sonnet-5-5"
+triage_daily = 10
+# Times offered for a start: "teraz", "HH:MM" (today, or tomorrow once past), "jutro HH:MM", "+2h".
+slots = ["teraz", "20:00", "jutro 9:00"]
+# The models a thread starts on (T3 provider, model slug, effort); defaults: Sonnet 5.5 medium, Opus 5.5 high.
+# [wise_one.models.opus]
+# provider = "claudeAgent"
+# model = "claude-opus-5-5"
+# effort = "high"
+# With the week's Claude limit (from the claude panel) at this % or more, a start asks first.
+limit_gate = 90
+# No questions between these hours (a start you scheduled still runs); [] = any time.
+quiet_hours = [23, 8]
+# Questions also while a game runs (needs [mascot] in_games, else she is hidden then).
+in_games = false
+# Seconds between two questions; an unanswered one steps aside after ask_timeout_min minutes for an hour.
+ask_every = 90
+ask_timeout_min = 10
+# Hours between two task proposals.
+propose_every_h = 3
 """
 
 

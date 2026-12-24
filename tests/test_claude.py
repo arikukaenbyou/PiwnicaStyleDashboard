@@ -1,9 +1,11 @@
 """The Claude limits panel: the /api/oauth/usage view, the credentials file and the token never leaking."""
 import json
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 import cairo
 
@@ -28,6 +30,15 @@ DOC = {
                                      {'key': 'cowork', 'display_name': 'Cowork', 'percent': 1},
                                      {'key': 'claude_code', 'display_name': 'Claude Code', 'percent': 99}]},
 }
+# `agy usage --json`, trimmed (the local Antigravity CLI T3 Code uses)
+AGY_USAGE = {'status': 'SUCCESS', 'response': '', 'command': {'name': 'usage', 'data': {'groups': [
+    {'name': 'Gemini Models', 'buckets': [
+        {'window': 'weekly', 'remaining_fraction': 0.94, 'reset_time': '2026-12-19T01:24:29Z'},
+        {'window': '5h', 'remaining_fraction': 0.75, 'reset_time': '2026-12-12T06:24:29Z'}]},
+    {'name': 'Claude and GPT models', 'buckets': [
+        {'window': 'weekly', 'remaining_fraction': 1.0},
+        {'window': '5h', 'remaining_fraction': 1.0}]},
+]}}}
 
 
 class TestView(unittest.TestCase):
@@ -48,8 +59,21 @@ class TestView(unittest.TestCase):
                'extra_usage': {'is_enabled': True, 'utilization': 40, 'used_credits': 20.0, 'monthly_limit': 50,
                                'currency': 'USD'}}
         v = claude.view(doc, 0)
-        self.assertEqual(v['limits'][0]['label'], 'weekly scoped')
+        self.assertEqual(v['limits'][0]['label'], 'week scoped')
         self.assertEqual(v['extra'], {'pct': 40.0, 'used': 20.0, 'limit': 50.0, 'currency': 'USD'})
+
+    def test_weekly_scoped_names_the_model_and_its_share(self):
+        doc = {'limits': [
+            {'kind': 'weekly_scoped', 'percent': 28, 'percent_precise': 28.4, 'severity': 'normal',
+             'scope': 'claude-sonnet-4-5-20250929'},
+            {'kind': 'weekly_scoped', 'percent': 3, 'severity': 'normal', 'scope': {'model': 'opus'}}],
+            'weekly_scoped_shares': [{'limit_index': 0, 'used_percent_of_weekly': 14,
+                                      'allowance_percent_of_weekly': 50}]}
+        v = claude.view(doc, 0)
+        self.assertEqual([l['label'] for l in v['limits']], ['week sonnet-4-5', 'week opus'])
+        self.assertEqual(v['limits'][0]['pct'], 28.4)
+        self.assertEqual(v['limits'][0]['share'], {'used': 14.0, 'allowance': 50.0})
+        self.assertNotIn('share', v['limits'][1])
 
     def test_antigravity_accounts_228_and_228_2(self):
         proxy_doc = {
@@ -74,14 +98,30 @@ class TestView(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(
             [(l['group'], l['short_label'], l['pct'], l['pool']) for l in lims],
-            [('Antigravity', 'gemini 5h', 40.0, 'gemini'),
-             ('Antigravity', 'gemini week', 25.0, 'gemini'),
-             ('Antigravity', 'opus 5.5 5h', 5.0, 'claude'),
-             ('Antigravity', 'opus 5.5 wk', 10.0, 'claude')],
+            [('Antigravity 228', 'gemini 5h', 9.0, 'gemini'),
+             ('Antigravity 228', 'gemini week', 12.0, 'gemini'),
+             ('Antigravity 228', 'opus 5.5 5h', 0.0, 'claude'),
+             ('Antigravity 228', 'opus 5.5 wk', 0.0, 'claude'),
+             ('Antigravity 228-2', 'gemini 5h', 40.0, 'gemini'),
+             ('Antigravity 228-2', 'gemini week', 25.0, 'gemini'),
+             ('Antigravity 228-2', 'opus 5.5 5h', 5.0, 'claude'),
+             ('Antigravity 228-2', 'opus 5.5 wk', 10.0, 'claude')],
         )
         claude_lims, _ = claude.antigravity_view(proxy_doc, pool='claude')
-        self.assertEqual([(l['label'], l['pct'], l['pool']) for l in claude_lims],
-                         [('opus 5.5 5h', 5.0, 'claude'), ('opus 5.5 wk', 10.0, 'claude')])
+        self.assertEqual([(l['group'], l['label'], l['pct'], l['pool']) for l in claude_lims],
+                         [('Antigravity 228', 'opus 5.5 5h', 0.0, 'claude'),
+                          ('Antigravity 228', 'opus 5.5 wk', 0.0, 'claude'),
+                          ('Antigravity 228-2', 'opus 5.5 5h', 5.0, 'claude'),
+                          ('Antigravity 228-2', 'opus 5.5 wk', 10.0, 'claude')])
+
+    def test_antigravity_account_error_keeps_the_other_account(self):
+        doc = {'accounts': [
+            {'name': '228', 'error': 'HTTP 401'},
+            {'name': '228-2', 'groups': [{'displayName': 'Gemini Models', 'buckets': [
+                {'window': '5h', 'remainingFraction': 0.9, 'resetTime': '2026-10-12T22:00:00Z'}]}]}]}
+        lims, err = claude.antigravity_view(doc)
+        self.assertEqual([(l['group'], l['pct']) for l in lims], [('Antigravity 228-2', 10.0)])
+        self.assertEqual(err, '228: HTTP 401')
 
     def test_antigravity_gemini_from_models(self):
         claude_grp = {'displayName': 'Claude and GPT models', 'buckets': [
@@ -95,8 +135,13 @@ class TestView(unittest.TestCase):
         ]}
         lims, err = claude.antigravity_view(doc)
         self.assertIsNone(err)
-        self.assertEqual([(l['label'], l['pct'], l['pool']) for l in lims],
-                         [('gemini 3.8', 40.0, 'gemini'), ('opus 5.5 5h', 0.0, 'claude'), ('opus 5.5 wk', 100.0, 'claude')])
+        self.assertEqual([(l['group'], l['label'], l['pct'], l['pool']) for l in lims],
+                         [('Antigravity 228', 'gemini 3.8', 10.0, 'gemini'),
+                          ('Antigravity 228', 'opus 5.5 5h', 0.0, 'claude'),
+                          ('Antigravity 228', 'opus 5.5 wk', 100.0, 'claude'),
+                          ('Antigravity 228-2', 'gemini 3.8', 40.0, 'gemini'),
+                          ('Antigravity 228-2', 'opus 5.5 5h', 0.0, 'claude'),
+                          ('Antigravity 228-2', 'opus 5.5 wk', 100.0, 'claude')])
 
     def test_resolve_proxy_host(self):
         p = os.path.join(tempfile.mkdtemp(), 'settings.json')
@@ -105,6 +150,41 @@ class TestView(unittest.TestCase):
         self.assertEqual(claude.resolve_proxy_host('auto', settings_path=p, env={}), 'proxy.example.test')
         self.assertEqual(claude.resolve_proxy_host('custom.host', settings_path=p, env={}), 'custom.host')
         self.assertIsNone(claude.resolve_proxy_host('', settings_path=p, env={}))
+
+    def test_local_antigravity_usage(self):
+        class R:
+            returncode, stdout, stderr = 0, json.dumps(AGY_USAGE), ''
+        doc = claude.scan_local_antigravity('/usr/bin/agy', runner=lambda *a, **k: R())
+        lims, err = claude.antigravity_view(doc)
+        self.assertIsNone(err)
+        self.assertEqual(
+            [(l['group'], l['short_label'], l['pct']) for l in lims],
+            [('Antigravity t3', 'gemini 5h', 25.0), ('Antigravity t3', 'gemini week', 6.0),
+             ('Antigravity t3', 'opus 5.5 5h', 0.0), ('Antigravity t3', 'opus 5.5 wk', 0.0)],
+        )
+
+    def test_local_antigravity_errors(self):
+        class Fail:
+            returncode, stdout, stderr = 1, '', 'not logged in'
+        with self.assertRaises(OSError) as cm:
+            claude.scan_local_antigravity('/usr/bin/agy', runner=lambda *a, **k: Fail())
+        self.assertIn('not logged in', str(cm.exception))
+        no_groups = {'status': 'FAILED', 'response': 'quota unavailable'}
+        class NoGroups:
+            returncode, stdout, stderr = 0, json.dumps(no_groups), ''
+        with self.assertRaises(OSError) as cm:
+            claude.scan_local_antigravity('/usr/bin/agy', runner=lambda *a, **k: NoGroups())
+        self.assertIn('quota unavailable', str(cm.exception))
+
+    def test_resolve_antigravity_cli(self):
+        p = os.path.join(tempfile.mkdtemp(), 'agy')
+        open(p, 'w').close()
+        os.chmod(p, 0o755)
+        self.assertEqual(claude.resolve_antigravity_cli(p), p)
+        self.assertIsNone(claude.resolve_antigravity_cli(''))
+        self.assertIsNone(claude.resolve_antigravity_cli(os.path.join(tempfile.mkdtemp(), 'missing')))
+        with mock.patch.object(claude, 'LOCAL_AGY_PATHS', ()):
+            self.assertIsNone(claude.resolve_antigravity_cli('auto', env={'PATH': '/nonexistent'}))
 
     def test_codex_and_status_cache_limits(self):
         codex_doc = {'rate_limit': {'limit_reached': False,
@@ -200,7 +280,22 @@ class TestCollector(unittest.TestCase):
         lim = claude.view(doc, datetime(2026, 1, 1, 1, tzinfo=timezone.utc).timestamp())['limits'][0]
         self.assertEqual((lim['pct'], lim['severity'], lim['resets_at']), (0.0, 'normal', None))
 
-    def test_collector_merges_228_and_228_2_limits(self):
+    def test_collector_adds_the_local_antigravity_cli(self):
+        self.write()
+        local_doc = {'accounts': [{'name': 't3', 'groups': [
+            {'displayName': 'Gemini Models', 'buckets': [{'window': '5h', 'remainingFraction': 0.8}]},
+            {'displayName': 'Claude and GPT models',
+             'buckets': [{'window': 'weekly', 'remainingFraction': 0.9}]}]}]}
+        c = claude.ClaudeCollector(
+            self.path, background=False, fetch=lambda *a, **k: DOC, clock=lambda: self.now,
+            antigravity_cli=sys.executable, local_fetch=lambda binary: local_doc)
+        v = c.sample()
+        self.assertEqual([(l['group'], l['short_label'], l['pct']) for l in v['limits']],
+                         [('Claude', '5h session', 51.0), ('Claude', 'week', 52.0),
+                          ('Antigravity t3', 'gemini 5h', 20.0), ('Antigravity t3', 'opus 5.5 wk', 10.0)])
+        self.assertIsNone(v['error'])
+
+    def test_collector_keeps_228_and_228_2_on_separate_rows(self):
         self.write()
         codex_path = os.path.join(tempfile.mkdtemp(), 'auth.json')
         with open(codex_path, 'w') as f:
@@ -235,8 +330,10 @@ class TestCollector(unittest.TestCase):
         self.assertEqual(
             [(l['group'], l['label'], l['pct']) for l in v['limits']],
             [('Claude', '5h session', 51.0), ('Claude', 'week', 52.0),
-             ('Antigravity', 'gemini 5h', 10.0), ('Antigravity', 'gemini week', 30.0),
-             ('Antigravity', 'opus 5.5 5h', 2.0), ('Antigravity', 'opus 5.5 wk', 8.0),
+             ('Antigravity 228', 'gemini 5h', 15.0), ('Antigravity 228', 'gemini week', 20.0),
+             ('Antigravity 228', 'opus 5.5 5h', 0.0), ('Antigravity 228', 'opus 5.5 wk', 5.0),
+             ('Antigravity 228-2', 'gemini 5h', 10.0), ('Antigravity 228-2', 'gemini week', 30.0),
+             ('Antigravity 228-2', 'opus 5.5 5h', 2.0), ('Antigravity 228-2', 'opus 5.5 wk', 8.0),
              ('ChatGPT', 'chatgpt', 5.0)],
         )
         self.assertIsNone(v['error'])
