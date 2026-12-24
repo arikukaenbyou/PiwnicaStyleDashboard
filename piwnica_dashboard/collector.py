@@ -229,7 +229,8 @@ class DemoCollector:
                 'fixedSoon': [{'title': 'Stream', 'startAt': None, 'type': 'FIXED'}],
                 'chaos': {'score': 32, 'level': 'busy', 'levelLabel': 'pod kontrolą', 'yesterday': 28,
                           'biggest': {'label': 'zaległe', 'count': 4}},
-                'majster': {'totalXp': 120, 'level': 4, 'percent': 37}},
+                'majster': {'totalXp': 120, 'level': 4, 'percent': 37},
+                'dayBar': {'pct': 80, 'reservePct': 120}},
             'updates': {'error': None, 'total': 31, 'hidden_ok': 23, 'show_ok': False, 'age': 140.0,
                         'counts': {'critical': 1, 'attention': 2, 'update': 4, 'stale': 1, 'unknown': 0, 'ok': 23},
                         'items': [

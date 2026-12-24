@@ -74,6 +74,11 @@ PHASE = {'sync': 'SYNC', 'download': 'DOWNLOAD', 'verify': 'VERIFY', 'install': 
          'aur': 'AUR BUILD', 'prep': 'PREPARING'}
 
 
+def fmt_days(pct):
+    """Days of reserve from its percent of a day's target: 120 -> '1,2 d'."""
+    return f'{round(pct / 10) / 10:g} d'.replace('.', ',')
+
+
 def level_color(v, warn, crit):
     return DANGER if v >= crit else WARN if v >= warn else ACCENT
 
@@ -939,6 +944,11 @@ class Dashboard:
                          f'{ch.get("score", 0)} {ch.get("levelLabel") or ch.get("level") or ""}', col, 64)
             if big.get('label'):
                 self.text(cr, x + 12, y + 144, self.fit(cr, f'most: {big["label"]} ({big.get("count", 0)})', 10, w - 24), 10, DIM)
+        bar = n.get('dayBar')  # the server's day bar and reserve; null or an old server: the panel stays as it was
+        if isinstance(bar, dict) and isinstance(bar.get('pct'), (int, float)) and h >= 200:
+            reserve = bar.get('reservePct')
+            value = f'{bar["pct"]:g}%' + (f' · zapas {fmt_days(reserve)}' if isinstance(reserve, (int, float)) else '')
+            self.row_bar(cr, x + 12, y + 166, w - 24, 'dzień', min(100, bar['pct']), value, ACCENT, 96)
         m = n.get('majster')
         if m:
             self.row_bar(cr, x + 12, y + h - 14, w - 24, f'majster {m.get("level")}', m.get('percent') or 0,

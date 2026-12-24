@@ -91,6 +91,8 @@ and **keeps off the character on your wallpaper** (holdout mask).
   Updates are installed only in the ariku.pl panel (SYSTEM → Updater). `piwnica-dashboard updater` (and
   `scripts/update-homelab.py`, kept for old habits) prints the status; the script no longer runs its own
   plan/apply over SSH -- two apt runners on the same hosts could not see each other's runs.
+- **What now panel** (with a Luneta device token) — the companion's next step, the next fixed item, the Chaos
+  Meter, the day bar with its reserve (the bar stops at 100 %, the number does not) and the Majster level.
 - **AI limits panel** — every AI plan limit in one place, with live reset countdowns: Claude Code's 5-hour
   session, the shared week, the scoped per-model weeks (`week sonnet` and the like, with their share of the
   weekly allowance) and extra usage when enabled, the local Antigravity CLI (`agy usage --json` — the same
