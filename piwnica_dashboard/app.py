@@ -44,6 +44,25 @@ def monitors():
     return out
 
 
+def steady(fn, what):
+    """fn as a timer callback that outlives an exception: GLib drops a timer whose callback raises, so one
+    bad answer or a full disk would end it until the next restart. The same trouble is logged once."""
+    last = None
+
+    def run():
+        nonlocal last
+        err = None
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 -- logged, tried again at the next tick
+            err = f'{type(e).__name__}: {e}'[:160]
+            if err != last:
+                print(f'{TITLE}: {what} failed: {err}', flush=True)
+        last = err
+        return True
+    return run
+
+
 def is_fullscreen_focused():
     return '_NET_WM_STATE_FULLSCREEN' in active_prop('_NET_WM_STATE')
 
@@ -132,7 +151,7 @@ class App:
         self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits, lambda: self.paused, lambda: self.playing)
         watch = AnvilWatch.from_config(cfg, self.strike, log=lambda s: print(s, flush=True))
         if watch is not None:
-            GLib.timeout_add_seconds(2, watch.tick)
+            GLib.timeout_add_seconds(2, steady(watch.tick, 'anvil'))
         self.dashboard_in_games = bool(disp.get('dashboard_in_games', True))
         self.mascot_in_games = bool((cfg.get('mascot') or {}).get('in_games', False))
         fps = max(5, min(60, int(disp.get('fps', 30))))
@@ -250,7 +269,7 @@ class WiseOneDriver:
         self.away = False
         mascot.on_answer = self.on_answer
         print(f'{TITLE}: wise one on: T3 Code' + (', Vikunja' if self.vik else ' (no vikunja_url)'), flush=True)
-        GLib.timeout_add_seconds(2, self.tick)
+        GLib.timeout_add_seconds(2, steady(self.tick, 'wise one'))
 
     def tick(self):
         m = self.mascot
