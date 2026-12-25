@@ -180,7 +180,7 @@ def cmd_updates(cfg, show_all=False, as_json=False):
         ver = it.get('version') or ''
         if it.get('latestVersion') and it['latestVersion'] != ver:
             ver = f'{ver} → {it["latestVersion"]}'.strip()
-        print(f'  {it["status"]:<9} {it.get("kind") or "?":<9} {it.get("name") or it.get("id"):<28} '
+        print(f'  {it.get("status") or "?":<9} {it.get("kind") or "?":<9} {it.get("name") or it.get("id") or "?":<28} '
               f'{ver:<24} {it.get("reason") or ""}'.rstrip())
     if data.get('hidden_routine'):
         print(f'  … {data["hidden_routine"]} routine updates hidden (IoT, game servers, add-ons, guest packages without '

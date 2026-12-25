@@ -1,0 +1,229 @@
+# Kontrakt: co Piwnica czyta z innych usług
+
+Po co: zmiana po drugiej stronie (ariku.pl, Luneta, Vikunja, Forgejo, dostawcy AI) nie ma psuć pulpitu po cichu.
+Zmieniasz trasę albo pole z tego pliku, to najpierw sprawdź, co tu o nim napisane.
+
+Piwnica tylko czyta: wszystkie zapytania HTTP z listy to `GET` i nic nie jest po drugiej stronie zmieniane.
+Pola spoza tabel są ignorowane, więc dodanie nowego niczego nie psuje. Przykłady w tym pliku mają wymyślone
+dane i są uruchamiane w `tests/test_contract.py` przez te same funkcje, które czytają prawdziwe odpowiedzi.
+Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kodem.
+
+## Lista ścieżek
+
+| Trasa | Usługa | Dostęp | Limit czasu | Jak często |
+|---|---|---|---|---|
+| `GET /api/infra/inventory` | ariku.pl | token urządzenia Lunety: plik `[afterlife] token_file` (`luneta.token`), tylko właściciel | 10 s | `[updates] interval`, 300 s |
+| `GET /api/infra/system-updater/status` | ariku.pl | osobny token tylko do odczytu `SYSTEM_UPDATER_STATUS_TOKEN`: plik `[updates] status_token_file` | 10 s | `[updates] interval`, 300 s; 15 s, gdy aktualizacja trwa |
+| `GET /api/companion/now` | ariku.pl | token urządzenia Lunety | 5 s | 60 s |
+| `GET /api/luneta/state?game={game}` | ariku.pl (kontrakt agenta Lunety) | token urządzenia Lunety | 5 s | 300 s, po jednym zapytaniu na grę |
+| `GET /api/v1/tasks` | Vikunja | plik `[wise_one] token_file`, inaczej zmienna `VIKUNJA_API_TOKEN` | 10 s | Wise One 300 s, kowadło `[anvil] interval` 60 s; po błędach coraz rzadziej, do 1 h |
+| `GET /api/v1/tasks/{id}/comments` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One |
+| `GET /api/v1/repos/{full}/actions/runs` | Forgejo | plik `[builds] token_file`, inaczej `FORGEJO_API_KEY` (ze środowiska albo z `.env.local` instalacji afterlife) | 10 s | `[builds] interval`, 30 s |
+| `GET /api/v1/repos/{full}/actions/runs/{id}/jobs` | Forgejo | jak wyżej | 8 s | jak wyżej |
+| `GET /api/v1/repos/{full}/tags` | Forgejo | jak wyżej | 5 s | jak wyżej |
+| `GET /api/v1/repos/{full}/contents/{path}` | Forgejo | jak wyżej | 5 s | tylko gdy nie ma wersji z tagu ani z tytułu |
+| `GET /api/v1/admin/actions/runners` | Forgejo | jak wyżej (token administratora) | 8 s | jak wyżej |
+| `GET /api/v1/user/actions/runners` | Forgejo | jak wyżej | 8 s | gdy trasa administratora odmówi |
+| `GET /api/oauth/usage` | Anthropic (nieudokumentowane) | token OAuth Claude Code z `[claude] credentials`, tylko odczyt | 10 s | `[claude] interval`, 60 s; po HTTP 429 do 900 s |
+
+Adres ariku.pl to `[afterlife] base_url`, Vikunji `[wise_one] vikunja_url` (puste = wyłączone), Forgejo
+`[builds] forgejo_url`. Odpowiedź z kodem 400 lub wyższym to błąd `HTTP <kod> <message|error>`. Inwentarz, status
+updatera i limity AI po nieudanym odświeżeniu zostawiają ostatni dobry wynik; reszta jak w swojej sekcji.
+„Wiek” danych liczy się od ostatniego udanego pobrania. Przy trwającej awarii rośnie, a obok widać komunikat błędu.
+
+## ariku.pl: inwentarz (`/api/infra/inventory`)
+
+Kod: `piwnica_dashboard/collect/updates.py`. Panel „updates” i `piwnica-dashboard updates`.
+
+| Pole | Typ | Do czego | Gdy brak |
+|---|---|---|---|
+| `generatedAt` | ISO 8601 | wiek danych, gdy nie jest znana chwila pobrania | bez wieku |
+| `items` | lista obiektów | wiersze panelu | „inventory is empty” |
+| `items[].status` | `critical`, `attention`, `update`, `stale`, `unknown`, `ok` | kolejność, liczniki, kolor | nie liczy się w licznikach, ląduje na końcu |
+| `items[].kind` | tekst (`host`, `router`, `service`, `lxc`, …) | filtr `focus = "security"` i skrót typu | `?`, traktowane jak rutynowe |
+| `items[].id` | tekst; `cs:…` = aplikacja community-scripts | filtr i nazwa zastępcza | |
+| `items[].name` | tekst | nazwa w wierszu | `id`, a bez niego `?` |
+| `items[].reason` | tekst albo null | opis po prawej | wersja albo status |
+| `items[].version`, `latestVersion` | tekst albo null | opis i wypis w terminalu | pomijane |
+| `items[].pendingUpdates` | liczba albo null | przechodzi do danych panelu | pomijane |
+| `items[].os` | tekst albo null | przechodzi do danych panelu | pomijane |
+
+Liczniki Piwnica liczy sama z `items`; `counts`, `events` i `securityUpdates` z odpowiedzi nie są czytane.
+Gdy usługa nie odpowiada: „connecting…” albo treść błędu, a po pierwszym udanym pobraniu zostaje stara lista
+z błędem w stopce. Bez tokenu panel mówi, jak go założyć.
+
+<!-- przyklad: inventory -->
+```json
+{
+  "generatedAt": "2026-01-05T12:00:00Z",
+  "counts": {"critical": 0, "attention": 1, "update": 0, "stale": 0, "unknown": 0, "ok": 1},
+  "items": [
+    {"id": "svc:przyklad", "kind": "service", "name": "Przykładowa usługa", "status": "attention",
+     "reason": "dostępna 2.0", "version": "1.0", "latestVersion": "2.0", "pendingUpdates": null, "os": null},
+    {"id": "lxc:900", "kind": "lxc", "name": "przykladowy-kontener", "status": "ok",
+     "reason": null, "version": "3.1", "latestVersion": null, "pendingUpdates": 0, "os": "debian"}
+  ],
+  "events": []
+}
+```
+
+## ariku.pl: status updatera (`/api/infra/system-updater/status`)
+
+Kod: `piwnica_dashboard/collect/updater_status.py`. Linia nad listą w panelu „updates”.
+
+| Pole | Typ | Do czego | Gdy brak |
+|---|---|---|---|
+| `configured` | bool | | uznane za `true` |
+| `current` | obiekt albo null | ostatni lub trwający przebieg | „apt updater: no runs yet” |
+| `current.state` | `running`, `succeeded`, `failed`, `stale` | kolor i opis; `running` skraca odpytywanie | inna wartość = brak przebiegu |
+| `current.kind` | `check`, `apply` | „check” albo „install” | „check” |
+| `current.id` | tekst | | null |
+| `current.startedAt`, `finishedAt` | ISO 8601 | ile trwa i kiedy się skończył | bez czasu |
+| `current.durationSeconds` | liczba | czas zakończonego przebiegu | bez czasu |
+| `current.stage.target`, `stage.message` | tekst | etap trwającego przebiegu | bez etapu |
+| `current.error` | tekst albo null | powód porażki | bez opisu |
+| `current.logTail` | lista tekstów | ostatnie linie logu | bez logu |
+| `targets[].key` | tekst | cel | wpis pomijany |
+| `targets[].name`, `state`, `error`, `at` | tekst; `state`: `running`, `succeeded`, `failed`, `unknown` | kwadracik na cel | `key`, `unknown` |
+| `lastCheck.at`, `pendingTargets`, `securityUpdates` | ISO 8601, liczby | „N to update, M security” | bez dopisku |
+
+Gdy usługa nie odpowiada: „apt updater: <błąd>” przed pierwszym pobraniem, potem stary stan. HTTP 501 znaczy,
+że serwer nie ma ustawionego tokenu, 401 zły token, 429 za częste pytanie.
+
+<!-- przyklad: updater -->
+```json
+{
+  "generatedAt": "2026-01-05T12:00:00.000Z",
+  "configured": true,
+  "current": {"id": "przyklad-1", "kind": "apply", "state": "failed",
+              "startedAt": "2026-01-05T11:00:00.000Z", "finishedAt": "2026-01-05T11:03:00.000Z",
+              "durationSeconds": 180, "stage": null, "error": "apt zakończył się błędem",
+              "logTail": ["[host] przykładowa linia logu"]},
+  "lastCheck": {"id": "przyklad-0", "state": "succeeded", "at": "2026-01-05T10:00:00.000Z",
+                "pendingTargets": 2, "securityUpdates": 1},
+  "targets": [{"key": "host", "name": "Host", "state": "failed", "runId": "przyklad-1",
+               "at": "2026-01-05T11:03:00.000Z", "error": "apt zakończył się błędem"}]
+}
+```
+
+## ariku.pl: „co teraz” (`/api/companion/now`)
+
+Kod: `AfterlifeCollector.fetch_now` i `Dashboard.draw_now` (`draw.py`). Ten sam plan co w aplikacji na telefonie.
+
+| Pole | Typ | Do czego | Gdy brak |
+|---|---|---|---|
+| `now` | lista, pierwsza = główna | tytuł i dwie zapasowe | „nothing urgent” |
+| `now[].quest.title` | tekst | tytuł | `?` |
+| `now[].estimateMin` | liczba albo null | „~N min” | pomijane |
+| `now[].reasons` | lista tekstów | do dwóch powodów | pomijane |
+| `fixedSoon[].title`, `startAt` | tekst, ISO 8601 | „next fixed: … in …” | `?`, bez czasu; pusta lista = bez linii |
+| `chaos.score`, `level`, `levelLabel` | liczba, `calm`/`busy`/`heavy`, tekst | pasek chaosu | bez paska; brak liczby = 0 |
+| `chaos.biggest.label`, `count` | tekst, liczba | „most: …” | bez linii |
+| `dayBar.pct`, `reservePct` | liczby | pasek dnia i zapas (panel od 200 px) | bez paska |
+| `majster.level`, `percent`, `totalXp` | liczby | pasek poziomu na dole | `?`, 0; brak całego `majster` = bez paska |
+
+Gdy usługa nie odpowiada, cały panel pokazuje błąd (stary plan nie zostaje na ekranie). Bez tokenu: instrukcja,
+jak go założyć.
+
+<!-- przyklad: now -->
+```json
+{
+  "generatedAt": "2026-01-05T12:00:00.000Z",
+  "now": [
+    {"quest": {"uid": "q1", "title": "Przykładowe zadanie"}, "estimateMin": 25, "reasons": ["termin dziś"]},
+    {"quest": {"uid": "q2", "title": "Zapasowe zadanie"}, "estimateMin": null, "reasons": []}
+  ],
+  "fixedSoon": [{"uid": "q3", "title": "Przykładowe spotkanie", "startAt": null}],
+  "chaos": {"score": 34, "level": "busy", "levelLabel": "sporo w powietrzu",
+            "biggest": {"label": "3 rzeczy po terminie", "count": 3}},
+  "dayBar": {"pct": 60, "reservePct": 20},
+  "majster": {"level": 4, "percent": 37, "totalXp": 1234}
+}
+```
+
+## Luneta: stan gry (`/api/luneta/state`) i pliki agenta
+
+Kod: `collect/afterlife.py` (`game_view`). Najpierw lokalny stan agenta, z tokenem także serwer; wygrywa nowszy.
+
+| Pole | Typ | Do czego | Gdy brak |
+|---|---|---|---|
+| `game` | tekst | nazwa gry | `?` |
+| `resetAt.daily`, `resetAt.weekly` | ISO 8601 | odliczanie; po minionym resecie liczone co dobę i co tydzień; tygodniowego panel dziś nie rysuje | `--` |
+| `tasks[].period`, `done`, `priority` | tekst, bool, tekst | „daily N/M” (tylko `daily`) i kolor przy `critical` | zadanie bez `period` nie liczy się |
+| `tasks[].optional` | `true` | nie jest dniówką, nie liczy się jako zaległość | zwykłe zadanie |
+| `tasks[].resetAt` | ISO 8601 | zadanie z własnym zegarem: po tej chwili znów niezrobione | zegar gry |
+| `currencies[].premium`, `key`, `label`, `pullCost` | bool, tekst, tekst, liczba | waluta premium; liczby losowań z `pullCost` panel dziś nie rysuje | bez `premium` bez waluty, bez `label` `key` |
+| `lastSnapshots[].currency`, `amount` | tekst, liczba | ilość waluty | bez ilości |
+| `events[].name`, `endsAt` | tekst, ISO 8601 | najbliższy koniec eventu | `?`; event bez `endsAt` pomijany |
+| `advice[].text`, `weight` | tekst, liczba | najważniejsza rada; przechodzi do danych, panel jej dziś nie rysuje | bez rady |
+
+Gdy serwer nie odpowiada, zostaje lokalny stan agenta, a panel nie pokazuje błędu.
+
+`period` i `tasks[].periodKey` nie są czytane: serwer podaje każde zadanie raz, w jego bieżącym okresie, a zadanie
+z własnym zegarem ma inny klucz niż gra.
+
+<!-- przyklad: state -->
+```json
+{
+  "game": "blue_archive",
+  "period": {"daily": "2026-01-05", "weekly": "2026-W02"},
+  "resetAt": {"daily": "2026-01-05T19:00:00.000Z", "weekly": "2026-01-11T19:00:00.000Z"},
+  "tasks": [
+    {"period": "daily", "periodKey": "2026-01-05", "done": true, "priority": "critical"},
+    {"period": "daily", "periodKey": "2026-01-04", "done": false, "priority": "critical",
+     "resetAt": "2026-01-06T05:00:00.000Z"},
+    {"period": "daily", "periodKey": "2026-01-05", "done": false, "optional": true}
+  ],
+  "currencies": [{"key": "gems", "label": "Klejnoty", "premium": true, "pullCost": 120}],
+  "lastSnapshots": [{"currency": "gems", "amount": 1300}],
+  "events": [{"name": "Przykładowy event", "endsAt": "2026-01-08T10:00:00.000Z"}],
+  "advice": [{"text": "Przykładowa rada", "weight": 5}]
+}
+```
+
+Bez sieci, z katalogu danych Lunety (to też kontrakt, tylko z agentem na tym komputerze):
+
+- `luneta.db`: `state_cache(game, data, fetched_at)` (`data` = powyższy dokument, ale tylko z polami, które zna
+  agent, `fetched_at` w ms). Agent nie zna `tasks[].optional` ani `tasks[].resetAt`: dopóki ich nie doda, przy
+  stanie z jego pamięci zadanie `optional` liczy się jak zwykłe, a zadanie z własnym zegarem według zegara gry.
+  Do tego `kv(key, value)` z kluczami `analysis_agent`, `analysis_speech_remote`, `analysis_agent_tandem`.
+- `analiza.db.progress.json`: `running`, `paused`, `index`, `of`, `done`, `errors`, `stage`, `etaS`,
+  `mediaDoneS`, `mediaTotalS`, `nodes`, `node`, `peer`, `by_scan`, `pid`. Bez pliku: tabela `recordings(status, duration)`
+  z `analiza.db`.
+- `logs/luneta.log`: linie `[<czas UTC>…]` z tekstem `heartbeat ok` albo `tray: quit`.
+
+## Vikunja
+
+Kod: `collect/vikunja.py`. Czytane pola zadania: `id`, `title`, `description` (HTML; szukane „Kto bierze: sesja w
+repo …”), `due_date`, `done`, `done_at`, `priority`, `project_id`, `created`, `updated`; komentarza: `created`,
+`comment` (zaczyna się od „biorę” albo „oddaję”). Brak pola = zadanie bez terminu albo niewybrane. Bez tokenu
+albo przed pierwszą udaną odpowiedzią: Wise One pyta tylko o wątki T3 Code, kowadło milczy.
+
+## Forgejo
+
+Kod: `collect/builds.py`, panel „builds”. Czytane: `workflow_runs[]` (`id`, `status`, `prettyref`, `title`,
+`commit_sha`, `started`, `stopped`, `created`, `workflow_id`), tagi `[].name`, joby `[]` (`name`, `status`),
+`contents.content` (base64 z `package.json` albo `build.gradle.kts`), runnery `[]` albo `runners[]`
+(`name`, `status`: `active`/`idle`). Brak przebiegów: „no runs”; błąd repo: wiersz ze statusem `error`; brak prawa
+do listy runnerów: linia runnerów znika.
+
+## Claude (Anthropic)
+
+Kod: `collect/claude.py`, panel „ai limits”. Endpoint nieudokumentowany, więc każde pole jest opcjonalne:
+`limits[]` (`kind`, `percent` / `percent_precise`, `severity`, `resets_at`, `scope`) albo starsze okna
+`five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet` (`utilization`, `resets_at`); `extra_usage`,
+`weekly_scoped_shares[]`, `seven_day_breakdown.rows[]`. Po wygaśnięciu tokenu zostają ostatnie liczby.
+
+## Poza `/api/`
+
+Te źródła też mogą się zmienić po cichu; każde przy błędzie pokazuje go w swoim panelu albo znika.
+
+| Źródło | Co czytane | Dostęp |
+|---|---|---|
+| Proxmox VE (`/api2/json/…`) | węzeł, goście, storage, dyski, SMART, zadania i harmonogram kopii | plik `[proxmox] token_file`, przypięty certyfikat; skan gości przez SSH |
+| ComfyUI (`/queue`, `/system_stats`) | kolejka i VRAM | bez tokenu, lokalnie |
+| ChatGPT / Codex | `rate_limit` | token z `[claude] codex_credentials` |
+| GitHub Copilot | `quota_snapshots` | `gh auth token` |
+| Antigravity | `agy usage --json`, a dla kont proxy skrypt przez SSH | logowanie `agy`, klucz SSH |
+| T3 Code | baza stanu `statev2.sqlite` (tylko odczyt), `environment-id` | plik lokalny |
+| `[infra] url` | dowolny serwer o kształcie z README („homelab alerts”) | `[infra] token` |

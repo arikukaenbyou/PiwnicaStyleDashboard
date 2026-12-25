@@ -39,12 +39,13 @@ class Poller:
     def _run(self):
         try:
             self.value, self.error = self.fn(), None
+            self.at = self.clock()  # age of the data: a failed run keeps the time of the last good one
             self.fails = 0
         except Exception as e:  # noqa: BLE001 -- shown in the panel, retried next interval
             self.error = f'{type(e).__name__}: {e}'[:120]
             self.fails += 1
         finally:
-            self.at, self.busy = self.clock(), False
+            self.busy = False
 
 
 def fingerprint(der):

@@ -63,6 +63,26 @@ class TestNfs(unittest.TestCase):
         self.assertIs(p.poll(), p)  # no second run while the first hangs
         self.assertTrue(p.busy)
 
+    def test_failed_run_keeps_the_time_of_the_last_good_one(self):
+        answers = [1, OSError('down'), OSError('down'), 2]
+
+        def fn():
+            a = answers.pop(0)
+            if isinstance(a, OSError):
+                raise a
+            return a
+        p = poll.Poller(fn, 10, background=False, clock=lambda: self.now)
+        good = self.now
+        p.poll()
+        for _ in range(2):
+            self.now += 10
+            p.poll()
+            self.assertEqual((p.value, p.at, p.busy), (1, good, False))
+            self.assertIn('down', p.error)
+        self.now += 10
+        p.poll()
+        self.assertEqual((p.value, p.at, p.error), (2, self.now, None))
+
 
 class TestProxmox(unittest.TestCase):
     STATUS = {'cpu': 0.25, 'loadavg': ['0.5', '0.6', '0.7'], 'uptime': 3600, 'cpuinfo': {'cpus': 4},

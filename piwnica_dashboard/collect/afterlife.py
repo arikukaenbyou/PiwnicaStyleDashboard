@@ -52,14 +52,21 @@ def game_view(state, now, fetched_at=None):
     weekly = iso(resets.get('weekly'))
     while weekly is not None and weekly <= now:
         weekly += 7 * 86400
-    period = (state.get('period') or {}).get('daily')
-    tasks = [t for t in state.get('tasks') or [] if t.get('period') == 'daily' and t.get('periodKey', period) == period]
-    done = 0 if stale else sum(1 for t in tasks if t.get('done'))  # after a reset nothing is done yet
-    critical_left = sum(1 for t in tasks if t.get('priority') == 'critical' and (stale or not t.get('done')))
+    # `optional` is not today's daily, so never a backlog. The server lists each task once, for its current period,
+    # and a task with its own clock has another periodKey than the game (the agent's cache even drops its
+    # `resetAt`), so the keys are not compared
+    tasks = [t for t in state.get('tasks') or [] if t.get('period') == 'daily' and not t.get('optional')]
+
+    def done_now(t):  # after its reset nothing is done yet
+        own = iso(t.get('resetAt'))
+        return bool(t.get('done')) and not (own <= now if own else stale)
+
+    done = sum(1 for t in tasks if done_now(t))
+    critical_left = sum(1 for t in tasks if t.get('priority') == 'critical' and not done_now(t))
     premium = next((c for c in state.get('currencies') or [] if c.get('premium')), None)
     amount = None
     if premium:
-        amount = next((s.get('amount') for s in state.get('lastSnapshots') or [] if s.get('currency') == premium['key']), None)
+        amount = next((s.get('amount') for s in state.get('lastSnapshots') or [] if s.get('currency') == premium.get('key')), None)
     events = sorted((e for e in state.get('events') or [] if (iso(e.get('endsAt')) or 0) > now),
                     key=lambda e: iso(e['endsAt']))
     advice = max(state.get('advice') or [], key=lambda a: a.get('weight', 0), default=None)
@@ -67,10 +74,10 @@ def game_view(state, now, fetched_at=None):
         'key': key, 'name': GAME_NAMES.get(key, key.replace('_', ' ').title()),
         'daily_in': daily - now if daily else None, 'weekly_in': weekly - now if weekly else None,
         'done': done, 'tasks': len(tasks), 'critical_left': critical_left, 'stale': stale,
-        'premium': ({'label': premium.get('label'), 'amount': amount,
+        'premium': ({'label': premium.get('label') or premium.get('key') or '?', 'amount': amount,
                      'pulls': amount // premium['pullCost'] if amount is not None and premium.get('pullCost') else None}
                     if premium else None),
-        'event': ({'name': events[0].get('name'), 'ends_in': iso(events[0]['endsAt']) - now} if events else None),
+        'event': ({'name': events[0].get('name') or '?', 'ends_in': iso(events[0]['endsAt']) - now} if events else None),
         'advice': advice.get('text') if advice else None,
         'age': now - fetched_at if fetched_at else None,
     }
