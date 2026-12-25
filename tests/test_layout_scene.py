@@ -220,6 +220,46 @@ class TestLunetaPanel(unittest.TestCase):
         self.assertLessEqual(nodes_y + desc * nodes_size + 2, footer_y - cap * footer_size)  # above the footer
 
 
+class TestLimitsPanelHeight(unittest.TestCase):
+    def test_a_middle_height_before_the_lowest(self):
+        rects = layout(np.zeros((1080, 1920), bool), ('pacman', 'updates', 'proxmox', 'claude', 'nfs', 'luneta'))
+        self.assertEqual(rects['claude'][3], 185)  # 300 does not fit there, 110 would hide most rows
+
+
+class TestNowPanel(unittest.TestCase):
+    def draw(self, now, h=200):
+        """(texts, rows) the "co teraz" panel puts down for this /api/companion/now."""
+        from piwnica_dashboard.draw import Dashboard
+        dash = object.__new__(Dashboard)
+        texts, rows = [], []
+        dash.panel = lambda cr, rect, title: None
+        dash.fit = lambda cr, s, size, w, bold=False: s
+        dash.text = lambda cr, x, y, s, size, color, bold=False, align='left': texts.append(s)
+        dash.row_bar = lambda cr, x, y, w, label, pct, value, color=None, lw=None: rows.append((y, label, pct, value))
+        dash.draw_now(None, (0, 0, 440, h), {'now': now})
+        return texts, rows
+
+    BASE = {'now': [], 'fixedSoon': [], 'chaos': {'score': 10, 'level': 'calm'}, 'majster': {'level': 4, 'percent': 37}}
+
+    def test_day_bar_is_cut_at_100_but_the_number_is_full(self):
+        _, rows = self.draw(dict(self.BASE, dayBar={'pct': 163, 'reservePct': 120, 'points': 49, 'target': 30}))
+        (y, label, pct, value), = [r for r in rows if r[1] == 'dzień']
+        self.assertEqual((pct, value), (100, '163% · zapas 1,2 d'))
+        ys = sorted(r[0] for r in rows)
+        self.assertTrue(all(b - a >= 16 for a, b in zip(ys, ys[1:])), ys)  # between chaos and majster, not on them
+        self.assertNotIn('zaleg', ' '.join([label, value]).lower())
+
+    def test_no_day_bar_leaves_the_panel_as_it_was(self):
+        plain = self.draw(dict(self.BASE))
+        self.assertEqual(self.draw(dict(self.BASE, dayBar=None)), plain)
+        self.assertEqual(self.draw(dict(self.BASE, dayBar={})), plain)
+        self.assertEqual([r[1] for r in plain[1]], ['chaos', 'majster 4'])
+
+    def test_a_low_pinned_panel_skips_the_row(self):
+        _, rows = self.draw(dict(self.BASE, dayBar={'pct': 40, 'reservePct': 0}), h=180)
+        self.assertNotIn('dzień', [r[1] for r in rows])
+
+
 class TestFormat(unittest.TestCase):
     def test_reset_shown_as_local_date_and_time(self):
         from datetime import datetime

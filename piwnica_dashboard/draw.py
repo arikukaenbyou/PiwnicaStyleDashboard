@@ -74,6 +74,11 @@ PHASE = {'sync': 'SYNC', 'download': 'DOWNLOAD', 'verify': 'VERIFY', 'install': 
          'aur': 'AUR BUILD', 'prep': 'PREPARING'}
 
 
+def fmt_days(pct):
+    """Days of reserve from its percent of a day's target: 120 -> '1,2 d'."""
+    return f'{round(pct / 10) / 10:g} d'.replace('.', ',')
+
+
 def level_color(v, warn, crit):
     return DANGER if v >= crit else WARN if v >= warn else ACCENT
 
@@ -773,10 +778,11 @@ class Dashboard:
         self.text(cr, x + 12, y + h - 12, self.fit(cr, ' · '.join(foot), 10, w - 24), 10, WARN if u.get('error') else DIM)
 
     def draw_claude(self, cr, rect, d):
-        """Claude plan limits; the reset countdowns run every frame, the numbers come every minute."""
+        """AI plan limits (Claude, Antigravity, ChatGPT, Copilot); reset countdowns run every frame,
+        the numbers come every minute. Each Antigravity account gets its own group of rows."""
         c = d.get('claude') or {}
         x, y, w, h = rect
-        self.panel(cr, rect, f'claude{" · " + c["plan"] if c.get("plan") else ""}')
+        self.panel(cr, rect, f'ai limits{" · " + c["plan"] if c.get("plan") else ""}')
         if c.get('error') == 'no credentials':
             self.panel_error(cr, rect, [('no Claude Code login found:', WARN),
                                         ('run `claude` and log in, the panel', DIM),
@@ -799,49 +805,42 @@ class Dashboard:
             if not groups or groups[-1][0] != g:
                 groups.append((g, []))
             groups[-1][1].append(lim)
-        if len(groups) > 1 and h >= 210:
-            total_lines = len(groups) + len(rows)
-            avail = h - 38 - 20 - 4 * max(0, len(groups) - 1)
-            step = max(13, min(17, avail // max(1, total_lines - 1)))
-            yy = y + 38
+        top, bottom = y + 34, y + h - 22
+        shown = 0
+        if len(groups) > 1 and w >= 280 and h >= 150:
+            # headers + rows in the remaining height; a shorter panel drops the oldest rows, never overlaps
+            gap = 5
+            lines = len(rows) + len(groups)
+            step = max(12, min(17, (bottom - top - gap * (len(groups) - 1)) // max(1, lines - 1)))
+            yy = top + 3
             for gi, (gname, grows) in enumerate(groups):
-                if gi > 0:
-                    yy += 4
-                if yy > y + h - 22:
+                if gi:
+                    yy += gap
+                if yy + step > bottom:
                     break
                 hdr = f'{gname} · {c["plan"]}' if gname == 'Claude' and c.get('plan') else gname
                 self.text(cr, x + 12, yy, hdr, 11, ACCENT, bold=True)
                 yy += step
                 for lim in grows:
-                    if yy > y + h - 20:
+                    if yy > bottom:
                         break
-                    pct = lim['pct']
-                    color = DANGER if pct >= 90 or lim.get('severity') not in (None, 'normal') else WARN if pct >= 70 else ACCENT
-                    left = f' · {fmt_left(lim["resets_at"] - now)}' if lim.get('resets_at') else ''
-                    lbl = lim.get('short_label') or lim['label']
-                    self.row_bar(cr, x + 20, yy, w - 32, lbl, pct, lim.get('value') or f'{pct:.0f}%{left}', color, 88)
+                    self.limit_row(cr, x + 20, w - 32, yy, lim, now, 88)
+                    shown += 1
                     yy += step
         else:
-            if len(rows) >= 10:
-                step = 15 if h >= 210 else 13
-                yy = y + 36 if step == 15 else y + 34
-            elif len(rows) >= 8:
-                step, yy = 14, y + 36
-            elif len(rows) >= 6:
-                step, yy = 16, y + 38
-            elif len(rows) > 3:
-                step, yy = 18, y + 42
-            else:
-                step, yy = 20, y + 44
-            for lim in rows[:max(1, (h - (yy - y) - 16) // step + 1)]:
-                pct = lim['pct']
-                color = DANGER if pct >= 90 or lim.get('severity') not in (None, 'normal') else WARN if pct >= 70 else ACCENT
-                left = f' · {fmt_left(lim["resets_at"] - now)}' if lim.get('resets_at') else ''
-                self.row_bar(cr, x + 12, yy, w - 24, lim['label'], pct, lim.get('value') or f'{pct:.0f}%{left}', color, 96)
+            step = 16 if h >= 170 else 13
+            yy = top + 5
+            for lim in rows:
+                if yy > bottom:
+                    break
+                self.limit_row(cr, x + 12, w - 24, yy, lim, now, 96)
+                shown += 1
                 yy += step
         if not rows:
-            self.text(cr, x + 12, yy, 'no limits in the response', 11, DIM)
+            self.text(cr, x + 12, top + 5, 'no limits in the response', 11, DIM)
         foot = []
+        if len(rows) > shown:
+            foot.append(f'+{len(rows) - shown} more')
         if c.get('error'):
             foot.append(c['error'])
         elif c.get('breakdown'):
@@ -849,6 +848,20 @@ class Dashboard:
         if c.get('age') is not None:
             foot.append(f'sync {fmt_ago(now - c["age"], now)}')
         self.text(cr, x + 12, y + h - 12, self.fit(cr, ' · '.join(foot), 10, w - 24), 10, WARN if c.get('error') else DIM)
+
+    def limit_row(self, cr, x, w, yy, lim, now, lw):
+        """One AI limit: name | bar | percent and reset countdown."""
+        pct = lim['pct']
+        color = DANGER if pct >= 90 or lim.get('severity') not in (None, 'normal') else WARN if pct >= 70 else ACCENT
+        left = f' · {fmt_left(lim["resets_at"] - now)}' if lim.get('resets_at') else ''
+        lbl = lim.get('short_label') or lim['label']
+        value = lim.get('value')
+        if not value:
+            value = f'{pct:.0f}%{left}'
+            sh = lim.get('share')
+            if sh:
+                value += f' · {sh["used"]:g}/{sh["allowance"]:g} wk'
+        self.row_bar(cr, x, yy, w, lbl, pct, value, color, lw)
 
     def draw_luneta(self, cr, rect, d):
         lu = d.get('luneta') or {}
@@ -931,6 +944,11 @@ class Dashboard:
                          f'{ch.get("score", 0)} {ch.get("levelLabel") or ch.get("level") or ""}', col, 64)
             if big.get('label'):
                 self.text(cr, x + 12, y + 144, self.fit(cr, f'most: {big["label"]} ({big.get("count", 0)})', 10, w - 24), 10, DIM)
+        bar = n.get('dayBar')  # the server's day bar and reserve; null or an old server: the panel stays as it was
+        if isinstance(bar, dict) and isinstance(bar.get('pct'), (int, float)) and h >= 200:
+            reserve = bar.get('reservePct')
+            value = f'{bar["pct"]:g}%' + (f' · zapas {fmt_days(reserve)}' if isinstance(reserve, (int, float)) else '')
+            self.row_bar(cr, x + 12, y + 166, w - 24, 'dzień', min(100, bar['pct']), value, ACCENT, 96)
         m = n.get('majster')
         if m:
             self.row_bar(cr, x + 12, y + h - 14, w - 24, f'majster {m.get("level")}', m.get('percent') or 0,

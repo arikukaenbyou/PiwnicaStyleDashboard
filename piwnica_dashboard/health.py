@@ -13,6 +13,8 @@ Schema 1 (fields are only added, never renamed):
      "alerts": [{"source": "proxmox", "error": "no token"}]}
 mascot: "off" (not configured / missing files), "loading", "ready", "hidden" (a game runs),
 or "error: <reason>".
+wise_one (only with [wise_one] on): {"asking": "<question key>" | null, "scheduled": <starts waiting>,
+"error": "<last trouble>" | null}.
 """
 import json
 import os
@@ -48,10 +50,13 @@ def mascot_state(m):
     return 'hidden' if m.paused else 'ready'
 
 
-def snapshot(now, started, version, paused, mascot, data, pid=None):
-    return {'schema': SCHEMA, 'pid': pid or os.getpid(), 'version': version, 'started': round(started, 1),
-            'at': round(now, 1), 'interval': INTERVAL, 'paused': bool(paused), 'mascot': mascot,
-            'alerts': alerts(data)}
+def snapshot(now, started, version, paused, mascot, data, pid=None, wise_one=None):
+    doc = {'schema': SCHEMA, 'pid': pid or os.getpid(), 'version': version, 'started': round(started, 1),
+           'at': round(now, 1), 'interval': INTERVAL, 'paused': bool(paused), 'mascot': mascot,
+           'alerts': alerts(data)}
+    if wise_one is not None:
+        doc['wise_one'] = wise_one
+    return doc
 
 
 def write(path, doc):

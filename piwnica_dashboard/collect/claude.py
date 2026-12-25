@@ -1,5 +1,7 @@
-"""Claude plan limits: the 5-hour session, the weekly limits and extra usage, as Claude Code's /usage shows them,
-plus the 228 and 228-2 CLIProxyAPI (Antigravity) accounts, ChatGPT (Codex) and GitHub Copilot limits when configured.
+"""Claude plan limits: the 5-hour session, the weekly limits (the shared one and the scoped per-model ones) and
+extra usage, as Claude Code's /usage shows them, plus the local Antigravity CLI (`agy usage --json`, the same login
+T3 Code's antigravity provider uses), the 228 and 228-2 CLIProxyAPI accounts when configured -- each account on its
+own rows, so it is clear which one still has quota -- ChatGPT (Codex) and GitHub Copilot limits.
 
 GET https://api.anthropic.com/api/oauth/usage with Claude Code's own OAuth access token from
 ~/.claude/.credentials.json. The endpoint is not documented, so every field is optional here. The file is
@@ -9,6 +11,7 @@ token here would rotate it and log Claude Code out. An expired token keeps the l
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from urllib.parse import urlparse
@@ -22,11 +25,60 @@ COPILOT_USAGE_URL = 'https://api.github.com/copilot_internal/user'  # undocument
 COPILOT_QUOTAS = (('premium_interactions', 'copilot premium', 'premium'), ('chat', 'copilot chat', 'chat'),
                   ('completions', 'copilot completions', 'compl.'))
 LIMIT_LABELS = {'session': '5h session', 'weekly_all': 'week', 'weekly_opus': 'week opus',
-                'weekly_sonnet': 'week sonnet'}
+                'weekly_sonnet': 'week sonnet', 'weekly_scoped': 'week scoped'}
 # older responses without limits[]
 WINDOWS = (('five_hour', '5h session'), ('seven_day', 'week'), ('seven_day_opus', 'week opus'),
            ('seven_day_sonnet', 'week sonnet'))
 EXPIRED = 'token expired · Claude Code refreshes it on its next use'
+LOCAL_AGY_PATHS = ('~/.local/bin/agy', '~/.gemini/bin/agy')
+
+
+def resolve_antigravity_cli(path='auto', env=None):
+    """Path of the Antigravity CLI (`agy`) that T3 Code's antigravity provider uses, or None."""
+    if not path:
+        return None
+    if path != 'auto':
+        p = os.path.expanduser(path)
+        return p if os.path.isfile(p) and os.access(p, os.X_OK) else None
+    for cand in LOCAL_AGY_PATHS:
+        p = os.path.expanduser(cand)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return shutil.which('agy', path=(env or os.environ).get('PATH'))
+
+
+def scan_local_antigravity(binary, timeout=20, runner=subprocess.run):
+    """Antigravity quota from the local CLI (`agy usage --json`) -- the same login T3 Code uses.
+    Returns the same account/group/bucket shape as the remote CLIProxyAPI scan."""
+    if not binary:
+        raise OSError('no Antigravity CLI (agy) found')
+    proc = runner([binary, 'usage', '--json'], capture_output=True, text=True, timeout=timeout)
+    if proc.returncode:
+        detail = (proc.stderr or proc.stdout or f'agy exited {proc.returncode}').strip()
+        raise OSError(detail[:120])
+    try:
+        doc = json.loads(proc.stdout)
+    except ValueError as e:
+        raise ValueError('invalid JSON from agy usage') from e
+    data = doc.get('command', {}).get('data') if isinstance(doc, dict) else None
+    groups = data.get('groups') if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        why = doc.get('response') or doc.get('status') or 'agy usage returned no groups'
+        raise OSError(str(why).strip()[:120])
+    out = []
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        buckets = []
+        for b in g.get('buckets') or []:
+            if not isinstance(b, dict):
+                continue
+            buckets.append({'window': b.get('window'),
+                            'remainingFraction': b.get('remaining_fraction', b.get('remainingFraction')),
+                            'resetTime': b.get('reset_time', b.get('resetTime'))})
+        out.append({'displayName': g.get('name') or g.get('displayName') or '?', 'buckets': buckets})
+    return {'accounts': [{'name': 't3', 'groups': out}]}
+
 
 REMOTE_QUOTA_SCRIPT = r'''
 import glob
@@ -247,9 +299,28 @@ def _append_buckets(limits, buckets_list, kind_prefix, label_5h, label_week, sho
         })
 
 
+def _scope_name(scope):
+    """The model name from a weekly_scoped limit's scope (a string or an object, also nested)."""
+    if isinstance(scope, str):
+        return scope.strip() or None
+    if isinstance(scope, dict):
+        for key in ('model', 'display_name', 'name', 'id', 'scope'):
+            v = _scope_name(scope.get(key))  # {'model': {'display_name': 'Sonnet'}} too
+            if v:
+                return v
+    return None
+
+
+def _short_scope(name):
+    """'claude-sonnet-4-5-20250929' -> 'sonnet-4-5', so the row label stays readable."""
+    s = re.sub(r'^claude[-_ ]', '', name.lower()).replace('_', ' ')
+    return re.sub(r'-\d{8}$', '', s)
+
+
 def antigravity_view(doc, pool='auto'):
-    """(limits, error) for the shared Antigravity pool (Gemini + Opus/Sonnet 5.5)."""
-    limits, errors, gemini_g, claude_g, gemini_m = [], [], [], [], []
+    """(limits, error) for the Antigravity accounts, one group per account (228, 228-2) so the
+    remaining quota of each is visible and a task can go to the account that still has room."""
+    limits, errors = [], []
     for acc in (doc or {}).get('accounts') or []:
         if not isinstance(acc, dict):
             continue
@@ -257,11 +328,10 @@ def antigravity_view(doc, pool='auto'):
         if acc.get('error'):
             errors.append(f'{name}: {acc["error"]}')
             continue
+        title = f'Antigravity {name}'
+        key = re.sub(r'[^a-z0-9]+', '_', name.lower()).strip('_') or 'acct'
         models = acc.get('models') if isinstance(acc.get('models'), dict) else {}
-        # one shared value for all gemini-* models; prefer 3.8 Flash, else any
-        m = models.get('gemini-3.8-flash-tiered') or next(iter(models.values()), None)
-        if isinstance(m, dict) and _num(m.get('remainingFraction')) is not None:
-            gemini_m.append(m)
+        gemini_g, claude_g = [], []
         for g in (acc.get('groups') or []):
             if not isinstance(g, dict):
                 continue
@@ -270,24 +340,27 @@ def antigravity_view(doc, pool='auto'):
                 gemini_g.append(g)
             elif 'claude' in dn:
                 claude_g.append(g)
-    if pool in ('auto', 'gemini') and gemini_g:
-        group = max(gemini_g, key=_group_max_pct)
-        _append_buckets(limits, group.get('buckets'), 'antigravity_gemini',
-                        'gemini 5h', 'gemini week', 'gemini 5h', 'gemini week', 'gemini', 'Antigravity')
-    elif pool in ('auto', 'gemini') and gemini_m:
-        m = max(gemini_m, key=lambda x: 1.0 - _num(x['remainingFraction']))
-        pct = max(0.0, min(100.0, round((1.0 - _num(m['remainingFraction'])) * 1000) / 10))
-        limits.append({
-            'kind': 'antigravity_gemini', 'label': 'gemini 3.8', 'short_label': 'gemini 3.8', 'group': 'Antigravity',
-            'pct': pct, 'severity': 'critical' if pct >= 90 else 'warning' if pct >= 70 else 'normal',
-            'resets_at': iso(m.get('resetTime')), 'pool': 'gemini',
-        })
-    if pool in ('auto', 'claude') and claude_g:
-        cgrp = max(claude_g, key=_group_max_pct)
-        _append_buckets(limits, cgrp.get('buckets'), 'antigravity_opus_5_5',
-                        'opus 5.5 5h', 'opus 5.5 wk', 'opus 5.5 5h', 'opus 5.5 wk', 'claude', 'Antigravity')
-    err = (' · '.join(errors) if errors and not limits else None)
-    return limits, err
+        if pool in ('auto', 'gemini'):
+            if gemini_g:
+                group = max(gemini_g, key=_group_max_pct)
+                _append_buckets(limits, group.get('buckets'), f'antigravity_{key}_gemini',
+                                'gemini 5h', 'gemini week', 'gemini 5h', 'gemini week', 'gemini', title)
+            elif models:
+                # Gemini quota is not a group in the summary any more; one shared value for all gemini-* models
+                m = models.get('gemini-3.8-flash-tiered') or next(iter(models.values()), None)
+                if isinstance(m, dict) and _num(m.get('remainingFraction')) is not None:
+                    pct = max(0.0, min(100.0, round((1.0 - _num(m['remainingFraction'])) * 1000) / 10))
+                    limits.append({
+                        'kind': f'antigravity_{key}_gemini', 'label': 'gemini 3.8', 'short_label': 'gemini 3.8',
+                        'group': title, 'pct': pct,
+                        'severity': 'critical' if pct >= 90 else 'warning' if pct >= 70 else 'normal',
+                        'resets_at': iso(m.get('resetTime')), 'pool': 'gemini',
+                    })
+        if pool in ('auto', 'claude') and claude_g:
+            cgrp = max(claude_g, key=_group_max_pct)
+            _append_buckets(limits, cgrp.get('buckets'), f'antigravity_{key}_opus_5_5',
+                            'opus 5.5 5h', 'opus 5.5 wk', 'opus 5.5 5h', 'opus 5.5 wk', 'claude', title)
+    return limits, (' · '.join(errors) or None)
 
 
 def codex_view(doc):
@@ -358,15 +431,31 @@ def _rolled(limits, now):
 
 def view(doc, now, fetched_at=None):
     """The panel's data from an /api/oauth/usage document."""
+    shares = {s.get('limit_index'): s for s in (doc.get('weekly_scoped_shares') or []) if isinstance(s, dict)}
     limits = []
-    for lim in doc.get('limits') or []:
-        if not isinstance(lim, dict) or _num(lim.get('percent')) is None:
+    for idx, lim in enumerate(doc.get('limits') or []):
+        if not isinstance(lim, dict):
+            continue
+        pct = _num(lim.get('percent_precise'))
+        if pct is None:
+            pct = _num(lim.get('percent'))
+        if pct is None:
             continue
         kind = lim.get('kind') or '?'
         lbl = LIMIT_LABELS.get(kind, kind.replace('_', ' '))
-        limits.append({'kind': kind, 'label': lbl, 'short_label': lbl, 'group': 'Claude',
-                       'pct': _num(lim['percent']), 'severity': lim.get('severity') or 'normal',
-                       'resets_at': iso(lim.get('resets_at'))})
+        rec = {'kind': kind, 'label': lbl, 'short_label': lbl, 'group': 'Claude',
+               'pct': pct, 'severity': lim.get('severity') or 'normal',
+               'resets_at': iso(lim.get('resets_at'))}
+        if kind == 'weekly_scoped':
+            # e.g. Sonnet has its own weekly allowance; name it so a task can be sent there on purpose
+            scope = _scope_name(lim.get('scope'))
+            if scope:
+                rec['label'] = rec['short_label'] = f'week {_short_scope(scope)}'
+            sh = shares.get(idx)
+            used, allow = _num((sh or {}).get('used_percent_of_weekly')), _num((sh or {}).get('allowance_percent_of_weekly'))
+            if used is not None and allow:
+                rec['share'] = {'used': used, 'allowance': allow}
+        limits.append(rec)
     if not limits:
         for key, label in WINDOWS:
             w = doc.get(key)
@@ -390,16 +479,21 @@ def view(doc, now, fetched_at=None):
 class ClaudeCollector:
     def __init__(self, credentials='~/.claude/.credentials.json', interval=60, background=True, fetch=get_json,
                  clock=time.time, proxy_host='', ssh_user='root', pool='auto', proxy_fetch=scan_antigravity_quota,
+                 antigravity_cli='', local_fetch=scan_local_antigravity,
                  codex_credentials='', copilot=False, gh_token=read_gh_token):
         self.path, self.fetch, self.clock = credentials, fetch, clock
         self.proxy_host_cfg, self.ssh_user, self.pool = proxy_host, ssh_user, pool
         self.proxy_fetch = proxy_fetch
+        self.antigravity_cli = resolve_antigravity_cli(antigravity_cli)
+        self.local_fetch = local_fetch
         self.codex_path = codex_credentials
         self.creds = None
         self.codex_creds = None
         self.interval = interval
         self.poller = Poller(self.fetch_usage, interval, background, clock)
         self.proxy_poller = Poller(self.fetch_proxy_usage, interval, background, clock) if proxy_host else None
+        # the local `agy usage` call takes a couple of seconds and quota moves slowly
+        self.local_poller = Poller(self.fetch_local_usage, max(interval, 120), background, clock) if self.antigravity_cli else None
         self.codex_poller = Poller(self.fetch_codex_usage, interval, background, clock) if codex_credentials else None
         self.gh_token = gh_token
         # monthly quotas move slowly: every 5 minutes is plenty
@@ -423,6 +517,9 @@ class ClaudeCollector:
         if not host:
             return {'accounts': []}
         return self.proxy_fetch(host, ssh_user=self.ssh_user)
+
+    def fetch_local_usage(self):
+        return self.local_fetch(self.antigravity_cli)
 
     def fetch_codex_usage(self):
         c = self.codex_creds
@@ -450,6 +547,14 @@ class ClaudeCollector:
     def sample(self):
         self.creds = read_credentials(self.path)
         self.codex_creds = read_codex_credentials(self.codex_path) if self.codex_path else None
+        local_limits, local_err, local_at = [], None, None
+        if self.local_poller:
+            lp = self.local_poller.poll()
+            local_err = lp.error.split(': ', 1)[-1] if lp.error else None
+            if lp.value:
+                local_limits, acc_err = antigravity_view(lp.value, self.pool)
+                local_err = local_err or acc_err
+                local_at = lp.at
         proxy_limits, proxy_err, proxy_at, fallback_claude = [], None, None, []
         if self.proxy_poller and resolve_proxy_host(self.proxy_host_cfg):
             pp = self.proxy_poller.poll()
@@ -473,15 +578,15 @@ class ClaudeCollector:
             if gp.value:
                 copilot_limits = copilot_view(gp.value)
                 copilot_at = gp.at
-        extra_limits = proxy_limits + codex_limits + copilot_limits
-        extra_at = proxy_at or codex_at or copilot_at
-        codex_err = ' · '.join(filter(None, (codex_err, copilot_err))) or None
+        extra_limits = local_limits + proxy_limits + codex_limits + copilot_limits
+        extra_at = local_at or proxy_at or codex_at or copilot_at
+        extra_err = ' · '.join(filter(None, (local_err, proxy_err, codex_err, copilot_err))) or None
         if not self.creds:
             if fallback_claude or extra_limits:
                 now = self.clock()
                 return {'limits': fallback_claude + extra_limits, 'extra': None, 'breakdown': [],
                         'age': now - extra_at if extra_at else None, 'plan': None,
-                        'error': ' · '.join(filter(None, ('no local credentials', proxy_err, codex_err)))}
+                        'error': ' · '.join(filter(None, ('no local credentials', extra_err)))}
             return {'error': 'no credentials'}
         p = self.poller.poll()
         # HTTP 429: polling every minute keeps the endpoint rate-limited, back off up to 15 min
@@ -490,7 +595,7 @@ class ClaudeCollector:
         err = p.error.split(': ', 1)[-1] if p.error else None  # Poller prefixes the exception type
         if err and not p.value and fallback_claude and err.startswith('HTTP 429'):
             err = None
-        combined_err = ' · '.join(filter(None, (err, proxy_err, codex_err))) or None
+        combined_err = ' · '.join(filter(None, (err, extra_err))) or None
         if not p.value:
             if fallback_claude or extra_limits:
                 now = self.clock()

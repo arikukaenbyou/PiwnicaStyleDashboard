@@ -10,8 +10,9 @@ import random
 import cairo
 import numpy as np
 
+from . import anvil
 from .draw import ACCENT, Dashboard
-from .layout import layout
+from .layout import free_spot, layout
 
 GRID = 16
 TRACE = (0.10, 0.30, 0.10)
@@ -116,6 +117,31 @@ class Scene:
         self.traces = make_traces(w, h, self.rnd, self.dash.rects.values() if self.dash else ())
         self.static = self.render_static()
         self.pulses, self.pads, self.streams = [], [], []
+        self.hammer = None  # frame of the anvil strike being shown
+        self.hammer_box = ()  # () = not looked for yet, None = no room beside the character
+
+    def strike(self):
+        """Shows the anvil strike (anvil.py); False when there is no room for it."""
+        if self.hammer_box == ():
+            self.hammer_box = self.anvil_spot()
+        if self.hammer_box is None:
+            return False
+        self.hammer = 0
+        return True
+
+    def anvil_spot(self):
+        """A place clear of the character, beside the panels if there is any, else over one."""
+        mask = holdout_mask(self.holdout, self.W, self.H)
+        occ = mask.copy()
+        for x, y, w, h in self.dash.rects.values() if self.dash else ():
+            occ[y:y + h, x:x + w] = True
+        w, h = anvil.BOX
+        for taken in (occ, mask):
+            for anchor in ('br', 'bl', 'top'):
+                spot = free_spot(taken, w, h, anchor, margin=8)
+                if spot:
+                    return (*spot, w, h)
+        return None
 
     def cut_holdout(self, cr):
         if self.holdout is not None:
@@ -209,6 +235,9 @@ class Scene:
         self.streams = live
         if self.dash:
             dirty.extend(self.dash.fx_tick())
+        if self.hammer is not None:  # the last frame's rectangle is repainted without it
+            dirty.append(self.hammer_box)
+            self.hammer = self.hammer + 1 if self.hammer + 1 < anvil.FRAMES else None
         return [(int(x), int(y), int(w) + 1, int(h) + 1) for x, y, w, h in dirty]
 
     def dash_tick(self):
@@ -295,3 +324,5 @@ class Scene:
         if self.dash:
             cr.set_operator(cairo.OPERATOR_OVER)
             self.dash.draw(cr)
+        if self.hammer is not None:
+            anvil.draw(cr, self.hammer_box, self.hammer)

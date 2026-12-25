@@ -10,20 +10,27 @@ MARGIN = 20
 EXTRA = ('pacman', 'updates', 'proxmox', 'claude', 'nfs', 'luneta', 'now', 'forge', 'builds')
 # corner panels (df, sensors) drop to this height when the full one does not fit beside the character
 CORNER_MIN_H = 210
-EXTRA_H = {'pacman': 230, 'updates': 230, 'claude': 185, 'proxmox': 230, 'nfs': 220, 'luneta': 210, 'now': 200, 'forge': 130, 'builds': 210}
-EXTRA_MIN_H = {'claude': 110}
+EXTRA_H = {'pacman': 230, 'updates': 230, 'claude': 300, 'proxmox': 230, 'nfs': 220, 'luneta': 210, 'now': 200, 'forge': 130, 'builds': 210}
+EXTRA_MIN_H = {'claude': (185, 110)}  # lower heights to try when the full one does not fit
 
 
-def free_spot(mask, w, h, anchor, margin=MARGIN, step=8, rows=(), rows_only=False):
+def integral(mask):
+    """Summed-area table of the mask: how many masked pixels any rectangle holds, in four lookups."""
+    return np.pad(mask.astype(np.int32).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+
+
+def free_spot(mask, w, h, anchor, margin=MARGIN, step=8, rows=(), rows_only=False, ii=None):
     """Top-left corner of a w x h rectangle that touches no masked pixel, or None.
     anchor: 'top' (from the top, centred), 'bl' / 'br' (bottom-left / bottom-right corner),
     'side' (highest spot at the left or right edge).
     rows: preferred y values (one margin under a placed panel), tried before the step grid;
-    rows_only: only those (aligned with the panels above), no grid."""
+    rows_only: only those (aligned with the panels above), no grid.
+    ii: integral(mask), when the caller tries many sizes on the same mask."""
     H, W = mask.shape
     if w + 2 * margin > W or h + 2 * margin > H:
         return None
-    ii = np.pad(mask.astype(np.int32).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    if ii is None:
+        ii = integral(mask)
 
     def clear(x, y):
         x0, y0 = max(0, x - margin), max(0, y - margin)
@@ -94,6 +101,7 @@ def layout(mask, extra=EXTRA, fixed=None):
     out, _bad = fixed_spots(mask, fixed or {}, order)
     for x, y, w, h in out.values():
         occ[y:y + h, x:x + w] = True
+    ii = integral(occ)  # recomputed only after a panel lands: dozens of sizes are tried on the same mask
     sizes = panel_sizes(W)
     for name, anchor in (('sysmon', 'top'), ('df', 'bl'), ('sensors', 'br')) + tuple((e, 'side') for e in extra):
         if name in out:
@@ -104,19 +112,19 @@ def layout(mask, extra=EXTRA, fixed=None):
         # side panels: first only spots lined up under a placed panel (any width), then the plain grid
         tries = ([(w, h, True) for w in widths] + [(w, h, False) for w in widths] if anchor == 'side'
                  else [(w, h, False) for w in widths])
-        if name in EXTRA_MIN_H:
-            mh = EXTRA_MIN_H[name]
+        for mh in EXTRA_MIN_H.get(name, ()):
             tries += [(w, mh, True) for w in widths] + [(w, mh, False) for w in widths]
         if anchor in ('bl', 'br'):  # e.g. a skirt hem in the lower corners: a lower panel before none
             tries += [(w, CORNER_MIN_H, False) for w in widths]
         for w, h, aligned in tries:
             if w <= 0:
                 continue
-            spot = free_spot(occ, w, h, anchor, rows=rows, rows_only=aligned)
+            spot = free_spot(occ, w, h, anchor, rows=rows, rows_only=aligned, ii=ii)
             if spot and (anchor == 'side' or (anchor == 'top' and spot[1] + h <= H / 2)
                          or (anchor in ('bl', 'br') and spot[1] >= H / 2)):
                 x, y = spot
                 out[name] = (x, y, w, h)
                 occ[y:y + h, x:x + w] = True
+                ii = integral(occ)
                 break
     return {n: out[n] for n in order if n in out}

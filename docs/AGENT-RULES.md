@@ -53,6 +53,25 @@ Piszesz po polsku.
     przy którym siedzi właściciel, pytasz; domyślnie robisz to na felix-pc, w osobnym oknie albo bez interfejsu.
     Polecenie „przenieś”, „usuń”, „zastąp” wykonujesz dosłownie albo pytasz. Nie robisz po cichu łagodniejszej
     wersji (dowiązanie zamiast przeniesienia, kopia zamiast zastąpienia).
+12. **Podział pracy między komputerami (decyzja właściciela 2026-12-22, #1422).** Komputer, przy którym siedzi
+    właściciel (ariku-pc), zostaje lekki. Ciężka praca idzie tam, gdzie wskazuje tabela:
+
+    | Host | Bierze | Nie bierze |
+    |---|---|---|
+    | ariku-pc | rozmowa, edycja, krótkie testy, Luneta (Linux, Arc), zrzuty scen | serie symulacji, pełne `check.sh`, wachlarze agentów |
+    | felix-pc | buildy i testy Rust/Godot, symulacje, ffmpeg, grafiki, Resolve | niczego, gdy działa tam gra; okna tylko po pytaniu |
+    | ariku2 (docelowo `warsztat`) | lekkie CI, RECON, zgrywanie płyt | ciężkie buildy, jedyne kopie danych |
+    | ariku (Proxmox) | usługi całodobowe, CI i wdrożenia afterlife | buildy gier i nowe stałe usługi, dopóki nie przybędzie RAM-u |
+
+    - Długie polecenie (build, pełne testy, symulacja) w repo z tabeli hostów uruchamiasz przez
+      `zdalnie -- <polecenie>` (repo `ariku-pc`, tabela `~/.config/ariku/hosty.json`). Idzie na migawce bieżącego
+      drzewa razem z niezacommitowanymi zmianami, a wyjście i kod wracają do ciebie. Gdy host nie odpowiada,
+      działa na nim gra albo brakuje miejsca, `zdalnie` samo uruchamia polecenie lokalnie z niskim priorytetem.
+    - Całego agenta albo wachlarz agentów, które nie potrzebują niewypchniętych zmian ani okna na pulpicie
+      właściciela, uruchamiasz na hoście: `delegate_task` z `target.environmentId` (host `reachable`, gałąź wypchnięta).
+    - Hook `genesis pilnuj` po włączeniu (`GENESIS_PILNUJ_ZDALNIE=1`) zatrzymuje długie polecenie uruchomione
+      wprost i podaje gotową komendę; świadomy wyjątek to przedrostek `LOKALNIE=1`.
+    - Ile poszło poza ariku-pc: `zdalnie --raport`; stan hostów: `zdalnie --stan`.
 
 ## 3. Zasady techniczne
 
@@ -94,24 +113,36 @@ Przy krótkiej odpowiedzi albo pytaniu wystarczy zwykła odpowiedź, bez pustych
 
 Bezpieczeństwo, integralność danych i prywatność z `CLAUDE.md` repo stoją nad tą listą.
 
-## 6. Podział ról modeli (decyzja właściciela 2026-12-12)
+## 6. Podział ról modeli (decyzja właściciela 2026-12-12, modele zaktualizowane 2026-12-23)
 
 Zastępuje „Gemini na maksa” z 2026-10-10. Model dobierasz do zadania według tabeli, niezależnie od
 tego, w jakim narzędziu pracujesz. Wyniki oceny, na której stoją zamienniki: `docs/MODELE_OCENA_2026-12-12.md` w repo afterlife.
 
 | Rola | Model | Effort | W T3 Code (`delegate_task`: dostawca / model / opcja) |
 |---|---|---|---|
-| Główny loop: kod do merge, architektura, codzienne UI, plany | Opus 5.5 | high | `claudeAgent` / `claude-opus-5-5` / `effort=high` |
-| Duże refaktory i architektura, prowadzenie wielu subagentów, praca kreatywna (kierunek wizualny, animacje, system UI, reżyseria wideo, końcowy polish) | Fable 5.2 | medium | `claudeAgent` / `claude-fable-5-2` / `effort=medium` |
-| Delegowana implementacja z jasnym briefem, eksploracja wielu plików | Sonnet 5.5 | medium | `claudeAgent` / `claude-sonnet-5-5` / `effort=medium` |
+| Główny loop: kod do merge, architektura, duże refaktory, codzienne UI, plany | Opus 5.6 | high | `claudeAgent` / `claude-opus-5-6` / `effort=high` |
+| Prowadzenie wielu subagentów, wielogodzinne sesje autonomiczne, praca kreatywna (kierunek wizualny, animacje, system UI, reżyseria wideo, końcowy polish); eskalacja, gdy Opus 5.6 na `xhigh` nie wystarcza | Fable 5.2 | medium | `claudeAgent` / `claude-fable-5-2` / `effort=medium` |
+| Delegowana implementacja z jasnym briefem, eksploracja wielu plików | Sonnet 5.6 | medium | `claudeAgent` / `claude-sonnet-5-6` / `effort=medium` |
 | Review PR, `SPEC.md` jako wspólny kontrakt przed równoległymi buildami, odsłuch wideo i audio | Neon 4 (Gemini 4 Neon) | medium | `antigravity` / `gemini-4-neon` / `thought_level=medium` |
 | Review kodu (za Sol 6.2) | Neon 4 (Gemini 4 Neon) | high | `antigravity` / `gemini-4-neon` / `thought_level=high` |
 | Przegląd bezpieczeństwa, głęboki przegląd architektury, długa weryfikacja | Gemini 4 Carbon | domyślny | `antigravity` / `gemini-4-carbon` (bez opcji) |
 | Hurtowe przeczesywanie kodu (za Sol 6.1) | DeepSeek V4.1 Flash (darmowy) | domyślny | `opencode` / `opencode/deepseek-v4.1-flash-free` |
 | Research i debug w nieznanym kodzie (za Astra 6.2) | Gemini 4 Hydrogen | xhigh | `antigravity` / `gemini-4-hydrogen` / `thought_level=xhigh` |
-| Modelowanie 3D, obsługa komputera, sprawdzanie wizualne (za Astra 6.2) | Fable 5.2 | medium | natywnie w sesji Claude (tam są narzędzia) |
+| Modelowanie 3D, obsługa komputera, sprawdzanie wizualne (za Astra 6.2) | Opus 5.6 | high | natywnie w sesji Claude (tam są narzędzia) |
 
-**Zamienniki.** Sol 6.2, Sol 6.1 i Astra 6.2 (GPT w Codex) nie są dostępne w planie ChatGPT Go, który
+**Zmiana 2026-12-23.** Opus 5.6 i Sonnet 5.6 (wydane 2026-12-21, ceny jak 5.5) zastąpiły Opus 5.5 i
+Sonnet 5.5. Duże refaktory oraz modelowanie 3D, obsługa komputera i sprawdzanie wizualne przeszły z
+Fable 5.2 na Opus 5.6: w indeksie Artificial Analysis v5.1 Opus 5.6 ma 65, Fable 5.2 62, GPT-6.3 Astra 61,
+Neon 4 i Sonnet 5.6 po 59, Opus 5.5 55, a największy skok Opus 5.6 zrobił w widzeniu i pracy przestrzennej
+(BenchCAD 2.1: 91,4% wobec 83,5% Fable 5.2 i 65,3% Opus 5.5). Liczby pochodzą z ogłoszenia Anthropic, nie
+z własnej oceny. Fable 5.2 kosztuje dwa razy więcej za token i zostaje tam, gdzie liczy się długa
+autonomiczna praca i gust. Effort podawaj jawnie: oba modele 5.6 startują z `medium`, a poziomy znaczą
+co innego niż w 5.5. `claude-opus-5-5` i `claude-sonnet-5-5` zostają jako zapas, gdy model 5.6 odmawia
+(zabezpieczenia w biologii, cyberbezpieczeństwie i kryptografii są ostrzejsze) albo nie odpowiada.
+Gemini Helium (od 2026-12-18 w Antigravity jako `gemini-helium`) nie ma roli, dopóki nie przejdzie
+własnej oceny: w indeksie ma 55, mniej niż Neon 4.
+
+**Zamienniki.** Sol 6.2, Sol 6.1 i Astra 6.2 (GPT w Codex; od 2026-12-11 flagowym modelem jest Astra 6.3) nie są dostępne w planie ChatGPT Go, który
 daje tylko GPT-6 Luna. Po zmianie planu wracają do swoich ról i ten akapit znika. Luna w niezależnych
 rankingach wypada słabo (Artificial Analysis Intelligence Index 23 na `xhigh`, Neon 62, Carbon ok. 60),
 więc review kodu robi Neon 4 na `high`. Luna (`codex` / `gpt-6-luna` / `reasoningEffort=xhigh`) zostaje
@@ -125,7 +156,8 @@ tabeli nie odpowiada albo skończył mu się limit: darmowe `opencode/muse-ember
 
 **Jak stosować:**
 - W Claude Code subagent natywny (`Agent`) bierze `sonnet` do implementacji i eksploracji, `fable` do
-  prac z drugiego wiersza. Modele spoza Claude wołasz przez `delegate_task` w T3 Code.
+  prac z drugiego wiersza. Skróty `opus` i `sonnet` wskazują modele 5.6 od Claude Code 2.1.354;
+  w starszej wersji wskazują 5.5, więc model 5.6 bierz przez `delegate_task` z pełnym identyfikatorem. Modele spoza Claude wołasz przez `delegate_task` w T3 Code.
 - Poza T3 Code (VS Code, CLI, chmura) modele spoza Claude nie są podpięte: ich role robisz sam
   modelem głównym i mówisz o tym w raporcie.
 - Deleguj bez pytania, gdy zadanie czysto pasuje do wiersza. Na granicy dwóch ról albo przy zadaniu
@@ -206,3 +238,35 @@ Dotychczasowe audyty to historia projektu, a nie materiał do audytowania od zer
   miejscu kodu) i podajesz ten powód.
 - **Audyt aktualizuje dokumentację.** Wynik dopisujesz do istniejącego dokumentu obszaru albo odsyłasz do poprzednich
   audytów; osobny raport bez odniesienia nie powstaje. Podajesz datę i commit, a otwarte ustalenia idą do Vikunji (§8).
+
+## 10. Sesje biorą zadania z Vikunji i rozmawiają przez genesis (decyzja właściciela 2026-11-24)
+
+Kilka sesji pracuje naraz na kilku hostach. Każda bierze swoje zadania z Vikunji, a gdy coś ją blokuje albo
+dotyka cudzej pracy, mówi o tym przez genesis. Nie czeka w ciszy i nie naprawia cudzej pracy na własną rękę
+(Vikunja #1106).
+
+- **Start sesji.** `genesis status` (kto pracuje, rezerwacje), skrzynka `genesis task --inbox` (na ariku-pc też
+  `afterlife-task inbox`), ostatnie wpisy `genesis topic show koordynacja-sesji`, potem otwarte zadania obszaru
+  sesji (`genesis vikunja open --area <obszar>`, a do szukania po wszystkich projektach skill `vikunja`:
+  `search … --open`).
+- **Swoje zadanie.** Bierzesz zadanie swojego repo i hosta, którego nikt nie trzyma: brak komentarza „biorę”
+  z ostatnich 12 h i brak jego numeru w `genesis status`. Gdy opis ma pole **Kto bierze** (repo, host albo
+  właściciel), trzymasz się go. Zadanie z etykietą `Ty` albo z „Kto bierze: właściciel” zostawiasz właścicielowi.
+- **Zajęcie.** Komentarz w zadaniu `biorę: sesja <id>, <host>, gałąź <gałąź>` oraz
+  `genesis session set --task "#<id> …" --areas … --branch … --worktree …`.
+- **Koniec albo oddanie.** Komentarz z wynikiem (commit, PR, wersja) i odhaczona checklista. Zamknięcie dopiero
+  po produkcji i sprawdzeniu (§8). Gdy przerywasz: komentarz `oddaję: <stan, co dalej>`, a zadanie wzięte ze
+  skrzynki oddajesz też przez `genesis task --release <id>`.
+- **Problem idzie przez genesis.**
+  - Blokada, kolizja (ta sama gałąź, plik, port, worktree), błąd w cudzym kodzie, pomyłka innej sesji:
+    `genesis topic note koordynacja-sesji "#<id>: co się stało, czego potrzebujesz, od kogo"`.
+  - Prośba do sesji na innym hoście: `genesis task --send "tytuł" --body "… Vikunja #<id>" --to <host>`;
+    odpowiedź widać potem w skrzynce.
+  - Decyzja właściciela: `genesis ask … --vikunja <id>`, bo odpowiedź trafi wtedy do zadania (etykieta
+    `zdecydowane`), a nie do rozmowy, która może się skończyć.
+  - Wspólny zasób (wydanie, produkcja, port): `genesis session lease <zasób>` przed użyciem,
+    `genesis session release <zasób>` zaraz po.
+- **Cudza praca.** Nie ruszasz niezacommitowanych zmian w cudzym worktree, cudzej gałęzi ani zasobu z cudzą
+  rezerwacją. Piszesz do tej sesji w `koordynacja-sesji` albo zakładasz zadanie w Vikunji.
+- **Nowa praca poza zakresem** to nowe zadanie w Vikunji (prefiks obszaru w tytule, **Kto bierze**, kroki
+  `- [ ]`), a nie obietnica w rozmowie. Przed założeniem szukasz duplikatu.

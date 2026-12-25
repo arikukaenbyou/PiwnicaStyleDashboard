@@ -28,6 +28,15 @@ class TestGames(unittest.TestCase):
         reaper = ['/home/u/.local/share/Steam/ubuntu12_32/reaper', 'SteamLaunch', 'AppId=438100', '--', 'proton', 'waitforexitandrun']
         self.assertTrue(game_running(fake_proc(*DESKTOP, reaper)))
 
+    def test_native_linux_binary_named_exe_is_not_a_game(self):
+        root = fake_proc(*DESKTOP, ['/home/u/.local/lib/node_modules/@opencode/cli/bin/opencode.exe', 'serve'])
+        pid = str(100 + len(DESKTOP))
+        os.symlink('/home/u/.local/lib/node_modules/@opencode/cli/bin/opencode.exe', f'{root}/{pid}/exe')
+        self.assertFalse(game_running(root))
+        os.remove(f'{root}/{pid}/exe')  # the same .exe under Wine: the binary is the preloader
+        os.symlink('/usr/lib/wine/x86_64-unix/wine64-preloader', f'{root}/{pid}/exe')
+        self.assertTrue(game_running(root))
+
     def test_wine_game_from_heroic(self):
         self.assertTrue(game_running(fake_proc(*DESKTOP, ['Z:\\games\\SomeGame\\Game-Win64-Shipping.exe'])))
 
