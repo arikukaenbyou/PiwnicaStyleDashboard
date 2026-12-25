@@ -122,6 +122,14 @@ class TestT3Code(unittest.TestCase):
         r = t3code.waiting(self.t3.home, now=NOW + 3600)  # opened too long ago
         self.assertEqual((r['here'], r['working']), (None, 1))
 
+    def test_a_payload_that_is_not_an_object_hides_nothing_else(self):
+        self.t3.thread('odd', seen=NOW)
+        self.t3.db.execute("update orchestration_v2_projection_threads set payload_json = 'null' where thread_id = 'odd'")
+        self.t3.thread('ask', status='waiting', pending=1)
+        r = t3code.waiting(self.t3.home, now=NOW)
+        self.assertIsNone(r['error'])
+        self.assertIn('ask', [it['id'] for it in r['items']])
+
     def test_collector_answers_without_blocking(self):
         self.t3.thread('ask', status='waiting', pending=1)
         c = t3code.T3Collector(self.t3.home, background=False)

@@ -25,7 +25,7 @@ def active_prop(name, run=subprocess.run):
         if not m or int(m.group(0), 16) == 0:
             return ''
         return run(['xprop', '-id', m.group(0), name], capture_output=True, text=True, timeout=1).stdout
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):  # ValueError: a name that is not UTF-8
         return ''
 
 

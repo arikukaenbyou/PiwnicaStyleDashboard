@@ -115,9 +115,10 @@ def waiting(home=DEFAULT_HOME, now=None, max_age_days=7, connect=sqlite3.connect
     items = []
     for r in rows:
         try:
-            r['payload'] = json.loads(r.get('payload_json') or '{}')
+            pay = json.loads(r.get('payload_json') or '{}')
         except ValueError:
-            r['payload'] = {}
+            pay = None
+        r['payload'] = pay if isinstance(pay, dict) else {}
         kind = classify(r, now)
         if kind is None:
             continue

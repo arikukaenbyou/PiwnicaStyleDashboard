@@ -57,6 +57,10 @@ class TestFrontApp(unittest.TestCase):
         self.assertIsNone(context.front_app(missing))
         self.assertIsNone(context.front_app(slow))
 
+        def odd(*_a, **_kw):
+            raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
+        self.assertIsNone(context.front_app(odd))
+
 
 class TestSentence(unittest.TestCase):
     def test_threads_in_polish(self):
