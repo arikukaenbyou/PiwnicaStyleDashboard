@@ -260,7 +260,7 @@ none in `quiet_hours`; one left unanswered for 10 minutes steps aside for an hou
   w repo <repo> (<host>)`, for a git repo in `repos_dir` on this host and not taken yet, is judged once by a short
   `claude -p` call on Sonnet (no tools, no MCP, no settings): is it ready for an agent, and does it need Opus? You
   pick a time (`slots`) or switch the model; at that time `t3 thread start` starts a thread for it in a new
-  worktree (Sonnet 5.5 medium or Opus 5.5 high, see `[wise_one.models.*]`). If the week's Claude limit for that
+  worktree (Sonnet 5.6 medium or Opus 5.6 high, see `[wise_one.models.*]`). If the week's Claude limit for that
   model is at `limit_gate`% or more, or the start is late (the dashboard was off), it asks first.
 
 It notices what you are doing: questions about the project whose T3 Code thread you opened last (within half an
@@ -352,7 +352,7 @@ kliknięcia i omija postać na tapecie (maska holdout).
   (`sound = true`, głośność `volume`, cisza 22–8).
 - **Wise One pyta (`[wise_one]`):** postać zadaje pytania w dymku nad głową. Kliknięcia łapie tylko dymek.
   Pyta o wątki T3 Code czekające na Ciebie (pytanie, zgoda, plan, błąd, nieobejrzany koniec), o terminy z Vikunji
-  i o to, które zadanie dać agentowi, kiedy i jakim modelem: Sonnet 5.5, a Opus 5.5 przy trudnym (ocena krótkim
+  i o to, które zadanie dać agentowi, kiedy i jakim modelem: Sonnet 5.6, a Opus 5.6 przy trudnym (ocena krótkim
   `claude -p` na Sonnecie). O wybranej porze sama odpala wątek T3 w nowym worktree. Przy prawie zużytym limicie
   tygodnia pyta jeszcze raz. Do Vikunji nic nie pisze. `piwnica-dashboard wise-one` pokazuje, o co by zapytała.
   Widzi, co teraz robisz: najpierw pyta o projekt, którego wątek T3 otwierałeś ostatnio, i jednym zdaniem mówi,

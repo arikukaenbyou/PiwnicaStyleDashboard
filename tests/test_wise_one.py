@@ -63,10 +63,10 @@ class TestHelpers(unittest.TestCase):
         spec = wo.DEFAULT_MODELS['opus']
         cmd = wo.start_command('/bin/t3', cand(), spec, 'origin/main')
         self.assertEqual(cmd[:5], ['/bin/t3', 'thread', 'start', '/repos/piwnica', '-'])
-        for flag, value in (('--provider', 'claudeAgent'), ('--model', 'claude-opus-5-5'), ('--option', 'effort=high'),
+        for flag, value in (('--provider', 'claudeAgent'), ('--model', 'claude-opus-5-6'), ('--option', 'effort=high'),
                             ('--worktree', 'origin/main'), ('--branch', 'wise-one/943'), ('--title', '#943 Panel now')):
             self.assertEqual(cmd[cmd.index(flag) + 1], value)
-        b = wo.brief(cand(), 'Opus 5.5', 'kontrakt')
+        b = wo.brief(cand(), 'Opus 5.6', 'kontrakt')
         self.assertIn('#943', b)
         self.assertIn('Bez pusha', b)
 
@@ -242,8 +242,8 @@ class TestWiseOne(unittest.TestCase):
         self.assertIsNone(q)  # the verdict came in during this step; asked on the next one
         q = w.step()
         self.assertEqual(q['kind'], 'task')
-        self.assertIn('proponuję Sonnet 5.5. jasne UI', q['text'])
-        self.assertEqual([c[1] for c in q['choices']], ['Teraz', 'dziś 20:00', 'Opus 5.5 zamiast', 'Nie teraz'])
+        self.assertIn('proponuję Sonnet 5.6. jasne UI', q['text'])
+        self.assertEqual([c[1] for c in q['choices']], ['Teraz', 'dziś 20:00', 'Opus 5.6 zamiast', 'Nie teraz'])
         at20 = q['choices'][1][0]
         w.answer(q['id'], at20)
         self.assertEqual(w.st['scheduled'][0]['model'], 'sonnet')
@@ -252,12 +252,12 @@ class TestWiseOne(unittest.TestCase):
         self.assertEqual(self.launches, [])
         self.later(3600 + 5)
         w.step()
-        self.assertEqual(self.launches, [(943, 'claude-sonnet-5-5')])
+        self.assertEqual(self.launches, [(943, 'claude-sonnet-5-6')])
         self.assertEqual(w.st['scheduled'], [])
         self.later(100)
         note = w.step()
         self.assertEqual(note['head'], 'Ruszyło')
-        self.assertIn('Sonnet 5.5', note['text'])
+        self.assertIn('Sonnet 5.6', note['text'])
         w.answer(note['id'], 'ok')
         self.later(100)
         self.assertIsNone(w.step())
@@ -270,10 +270,10 @@ class TestWiseOne(unittest.TestCase):
         w.answer(q['id'], 'model:opus')
         q2 = w.step()  # the follow-up shows at once
         self.assertEqual(q2['model'], 'opus')
-        self.assertIn('Opus 5.5', q2['text'])
+        self.assertIn('Opus 5.6', q2['text'])
         w.answer(q2['id'], q2['choices'][0][0])  # Teraz
         w.step()
-        self.assertEqual(self.launches, [(943, 'claude-opus-5-5')])
+        self.assertEqual(self.launches, [(943, 'claude-opus-5-6')])
 
     def test_not_ready_task_is_never_proposed(self):
         self.verdict = {'ready': False, 'model': 'sonnet', 'reason': 'czeka na grafiki', 'error': None}
@@ -323,7 +323,7 @@ class TestWiseOne(unittest.TestCase):
         self.assertIn('95%', q['text'])
         w.answer(q['id'], 'sonnet')
         w.step()
-        self.assertEqual(self.launches, [(943, 'claude-sonnet-5-5')])
+        self.assertEqual(self.launches, [(943, 'claude-sonnet-5-6')])
 
     def test_late_start_asks_and_cancel(self):
         w = self.make(late_minutes=20)
@@ -359,7 +359,7 @@ class TestWiseOne(unittest.TestCase):
         self.assertEqual(self.launches, [])
         w2.answer(q['id'], 'go')
         w2.step()
-        self.assertEqual(self.launches, [(943, 'claude-sonnet-5-5')])
+        self.assertEqual(self.launches, [(943, 'claude-sonnet-5-6')])
 
     def test_cli_cancel_reaches_the_running_instance(self):
         w = self.make()

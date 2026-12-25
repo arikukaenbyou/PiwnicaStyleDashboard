@@ -43,7 +43,7 @@ DEFAULTS = {
                  'vikunja_url': '', 'token_file': '~/.config/piwnica-dashboard/vikunja.token', 'vikunja_interval': 300,
                  'due_days': 2, 'overdue_max_days': 30, 'repos_dir': '~/Projects', 'repos': {}, 'skip_repos': [],
                  'candidates': 5,
-                 'claude': 'claude', 'triage_model': 'claude-sonnet-5-5', 'triage_daily': 10,
+                 'claude': 'claude', 'triage_model': 'claude-sonnet-5-6', 'triage_daily': 10,
                  'slots': ['teraz', '20:00', 'jutro 9:00'], 'models': {}, 'limit_gate': 90, 'late_minutes': 20,
                  'quiet_hours': [23, 8], 'in_games': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
                  'propose_every_h': 3, 'skip_task_h': 24, 'context': True},
@@ -292,14 +292,14 @@ repos_dir = "~/Projects"
 skip_repos = []
 # Triage: `claude -p` on this model judges whether a task is ready and needs Opus; at most triage_daily a day.
 claude = "claude"
-triage_model = "claude-sonnet-5-5"
+triage_model = "claude-sonnet-5-6"
 triage_daily = 10
 # Times offered for a start: "teraz", "HH:MM" (today, or tomorrow once past), "jutro HH:MM", "+2h".
 slots = ["teraz", "20:00", "jutro 9:00"]
-# The models a thread starts on (T3 provider, model slug, effort); defaults: Sonnet 5.5 medium, Opus 5.5 high.
+# The models a thread starts on (T3 provider, model slug, effort); defaults: Sonnet 5.6 medium, Opus 5.6 high.
 # [wise_one.models.opus]
 # provider = "claudeAgent"
-# model = "claude-opus-5-5"
+# model = "claude-opus-5-6"
 # effort = "high"
 # With the week's Claude limit (from the claude panel) at this % or more, a start asks first.
 limit_gate = 90

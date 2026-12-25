@@ -34,8 +34,8 @@ T3_TEXT = {
     'finished': ('Wątek skończył', '„{title}” ({project}) skończył pracę. Zerkniesz?'),
 }
 DEFAULT_MODELS = {
-    'sonnet': {'provider': 'claudeAgent', 'model': 'claude-sonnet-5-5', 'effort': 'medium', 'label': 'Sonnet 5.5'},
-    'opus': {'provider': 'claudeAgent', 'model': 'claude-opus-5-5', 'effort': 'high', 'label': 'Opus 5.5'},
+    'sonnet': {'provider': 'claudeAgent', 'model': 'claude-sonnet-5-6', 'effort': 'medium', 'label': 'Sonnet 5.6'},
+    'opus': {'provider': 'claudeAgent', 'model': 'claude-opus-5-6', 'effort': 'high', 'label': 'Opus 5.6'},
 }
 LIMIT_LABELS = {'sonnet': ('week', 'week sonnet'), 'opus': ('week', 'week opus')}
 
@@ -211,7 +211,7 @@ class WiseOne:
         self.path = path or state_path()
         self.clock, self.log, self.spawn = clock, log, spawn
         self.triager = triager or (lambda task: triage_mod.triage(task, claude=self.sec.get('claude', 'claude'),
-                                                                  model=self.sec.get('triage_model', 'claude-sonnet-5-5')))
+                                                                  model=self.sec.get('triage_model', 'claude-sonnet-5-6')))
         self.launcher = launcher or (lambda task, spec, reason: launch(task, spec, reason, t3=self.sec.get('t3', 't3')))
         self.models = {k: dict(DEFAULT_MODELS[k], **(self.sec.get('models') or {}).get(k, {})) for k in DEFAULT_MODELS}
         self.lock = threading.RLock()

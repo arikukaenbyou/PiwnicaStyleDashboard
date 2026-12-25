@@ -22,8 +22,8 @@ class TestTriage(unittest.TestCase):
         self.assertIsNone(triage.parse(json.dumps({'structured_output': {'model': 'haiku'}})))
 
     def test_command_has_no_tools_no_mcp_no_settings_and_the_schema(self):
-        cmd = triage.command('/bin/claude', 'claude-sonnet-5-5', 'P')
-        self.assertEqual(cmd[:4], ['/bin/claude', '-p', '--model', 'claude-sonnet-5-5'])
+        cmd = triage.command('/bin/claude', 'claude-sonnet-5-6', 'P')
+        self.assertEqual(cmd[:4], ['/bin/claude', '-p', '--model', 'claude-sonnet-5-6'])
         for flag, value in (('--tools', ''), ('--setting-sources', ''), ('--effort', 'low'), ('--output-format', 'json')):
             self.assertEqual(cmd[cmd.index(flag) + 1], value)
         self.assertIn('--strict-mcp-config', cmd)

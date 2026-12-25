@@ -61,7 +61,7 @@ def parse(stdout):
     return {'ready': bool(out.get('ready', True)), 'model': out['model'], 'reason': str(out.get('reason') or '')[:160]}
 
 
-def triage(task, claude='claude', model='claude-sonnet-5-5', timeout=180, run=subprocess.run, cwd=None):
+def triage(task, claude='claude', model='claude-sonnet-5-6', timeout=180, run=subprocess.run, cwd=None):
     """{'ready', 'model': 'sonnet' | 'opus', 'reason', 'error'} for a candidate from collect.vikunja."""
     exe = shutil.which(claude) if not claude.startswith('/') else claude
     if not exe:
