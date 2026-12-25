@@ -28,7 +28,8 @@ DEFAULTS = {
                 'status_token_file': '~/.config/piwnica-dashboard/updater-status.token'},
     'claude': {'enabled': True, 'credentials': '~/.claude/.credentials.json', 'interval': 60,
                'antigravity': 'auto', 'proxy_host': 'auto', 'ssh_user': 'root', 'pool': 'auto',
-               'codex_credentials': '~/.codex/auth.json', 'copilot': True},
+               'codex_credentials': '~/.codex/auth.json', 'copilot': True,
+               'opencode': True, 'opencode_models': []},
     'builds': {'enabled': True, 'forgejo_url': 'https://git.ariku.pl',
                'token_file': '~/.config/piwnica-dashboard/forgejo.token',
                'repos': ['afterlife', 'luneta', 'companion_app'],
@@ -198,6 +199,9 @@ antigravity = "auto"
 codex_credentials = "~/.codex/auth.json"
 # GitHub Copilot monthly quotas, with the GitHub CLI's login (`gh auth token`); false turns them off.
 copilot = true
+# OpenCode free models: availability, context limits and recently deprecated models (from `opencode models` + models.dev).
+opencode = true
+opencode_models = []
 proxy_host = "auto"
 ssh_user = "root"
 pool = "auto"

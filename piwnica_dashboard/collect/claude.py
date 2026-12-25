@@ -22,6 +22,7 @@ from .poll import Poller, get_json
 USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
 COPILOT_USAGE_URL = 'https://api.github.com/copilot_internal/user'  # undocumented, what the Copilot extension asks
+OPENCODE_MODELS_URL = 'https://models.dev/api.json'
 COPILOT_QUOTAS = (('premium_interactions', 'copilot premium', 'premium'), ('chat', 'copilot chat', 'chat'),
                   ('completions', 'copilot completions', 'compl.'))
 LIMIT_LABELS = {'session': '5h session', 'weekly_all': 'week', 'weekly_opus': 'week opus',
@@ -31,6 +32,7 @@ WINDOWS = (('five_hour', '5h session'), ('seven_day', 'week'), ('seven_day_opus'
            ('seven_day_sonnet', 'week sonnet'))
 EXPIRED = 'token expired · Claude Code refreshes it on its next use'
 LOCAL_AGY_PATHS = ('~/.local/bin/agy', '~/.gemini/bin/agy')
+LOCAL_OPENCODE_PATHS = ('~/.local/bin/opencode',)
 
 
 def resolve_antigravity_cli(path='auto', env=None):
@@ -396,6 +398,114 @@ def codex_view(doc):
     return out
 
 
+def resolve_opencode_cli(path='auto', env=None):
+    """Path of the local `opencode` CLI, or None."""
+    if not path:
+        return None
+    if path != 'auto':
+        p = os.path.expanduser(path)
+        return p if os.path.isfile(p) and os.access(p, os.X_OK) else None
+    for cand in LOCAL_OPENCODE_PATHS:
+        p = os.path.expanduser(cand)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return shutil.which('opencode', path=(env or os.environ).get('PATH'))
+
+
+def scan_opencode_models(binary=None, fetch=get_json, timeout=15, runner=subprocess.run):
+    """Local `opencode models` list + OpenCode catalog from models.dev (status, context limits, deprecation)."""
+    local, errs = [], []
+    if binary:
+        try:
+            proc = runner([binary, 'models'], capture_output=True, text=True, timeout=timeout)
+            if proc.returncode:
+                errs.append((proc.stderr or proc.stdout or f'opencode exited {proc.returncode}').strip()[:80])
+            else:
+                local = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        except OSError as e:
+            errs.append(str(e)[:80])
+    catalog = {}
+    if fetch:
+        try:
+            doc = fetch(OPENCODE_MODELS_URL, {}, timeout=timeout)
+            if isinstance(doc, dict):
+                oc = doc.get('opencode')
+                if isinstance(oc, dict) and isinstance(oc.get('models'), dict):
+                    catalog = oc['models']
+        except OSError as e:
+            errs.append(str(e)[:80])
+    if not local and not catalog:
+        raise OSError(' · '.join(errs) or 'opencode models unavailable')
+    return {'local': local, 'catalog': catalog, 'error': ' · '.join(errs) or None}
+
+
+def _fmt_ctx(tokens):
+    n = _num(tokens)
+    if not n or n <= 0:
+        return ''
+    if n >= 1_000_000:
+        m = round(n / 1_048_576, 1) if n % 1_048_576 == 0 or n >= 1_048_576 else round(n / 1_000_000, 1)
+        return f'{m:g}M'
+    return f'{round(n / 1000):.0f}K'
+
+
+def _opencode_short(mid):
+    name = mid.split('/', 1)[-1]
+    return name[:-5] if name.endswith('-free') else name
+
+
+def _opencode_row(mid, entry, missing_local=False):
+    lbl = _opencode_short(mid)
+    if not isinstance(entry, dict):
+        if missing_local:
+            return {'kind': f'opencode_{mid}', 'label': mid, 'short_label': lbl, 'group': 'OpenCode',
+                    'pct': 100.0, 'severity': 'critical', 'resets_at': None, 'value': 'inactive'}
+        return {'kind': f'opencode_{mid}', 'label': mid, 'short_label': lbl, 'group': 'OpenCode',
+                'pct': 0.0, 'severity': 'normal', 'resets_at': None, 'value': 'local'}
+    status = entry.get('status')
+    ctx = _fmt_ctx((entry.get('limit') or {}).get('context'))
+    if status == 'deprecated' or missing_local:
+        rel, upd = entry.get('release_date'), entry.get('last_updated')
+        deact = upd if isinstance(upd, str) and upd and upd != rel else None
+        val = f'off · {deact}' if deact else 'deprecated'
+        return {'kind': f'opencode_{mid}', 'label': mid, 'short_label': lbl, 'group': 'OpenCode',
+                'pct': 100.0, 'severity': 'critical', 'resets_at': None, 'value': val}
+    if status == 'beta':
+        val = f'beta · {ctx}' if ctx else 'beta'
+    else:
+        val = f'ok · {ctx}' if ctx else 'ok'
+    return {'kind': f'opencode_{mid}', 'label': mid, 'short_label': lbl, 'group': 'OpenCode',
+            'pct': 0.0, 'severity': 'normal', 'resets_at': None, 'value': val}
+
+
+def opencode_view(doc, tracked=(), max_deprecated=3):
+    """OpenCode models: availability, context limits and recently deprecated free models."""
+    if not isinstance(doc, dict):
+        return []
+    local = [m for m in (doc.get('local') or []) if isinstance(m, str) and m.startswith('opencode/')]
+    local_keys = {m.split('/', 1)[1] for m in local}
+    catalog = doc.get('catalog') if isinstance(doc.get('catalog'), dict) else {}
+    seen, out = set(), []
+    for full in local:
+        key = full.split('/', 1)[1]
+        seen.add(key)
+        out.append(_opencode_row(full, catalog.get(key)))
+    for raw in tracked or ():
+        key = raw.split('/', 1)[-1] if isinstance(raw, str) else ''
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        missing = bool(local_keys) and key not in local_keys
+        out.append(_opencode_row(f'opencode/{key}', catalog.get(key), missing_local=missing))
+    if max_deprecated and catalog:
+        dep = [(k, v) for k, v in catalog.items()
+               if isinstance(v, dict) and v.get('status') == 'deprecated' and k.endswith('-free') and k not in seen]
+        dep.sort(key=lambda kv: (kv[1].get('last_updated') or '', kv[1].get('release_date') or '', kv[0]), reverse=True)
+        for key, entry in dep[:max_deprecated]:
+            out.append(_opencode_row(f'opencode/{key}', entry))
+    return out
+
+
 def copilot_view(doc):
     """GitHub Copilot monthly quotas from api.github.com/copilot_internal/user; quotas the plan does not have
     (entitlement 0) or has without a limit are left out."""
@@ -481,7 +591,8 @@ class ClaudeCollector:
     def __init__(self, credentials='~/.claude/.credentials.json', interval=60, background=True, fetch=get_json,
                  clock=time.time, proxy_host='', ssh_user='root', pool='auto', proxy_fetch=scan_antigravity_quota,
                  antigravity_cli='', local_fetch=scan_local_antigravity,
-                 codex_credentials='', copilot=False, gh_token=read_gh_token):
+                 codex_credentials='', copilot=False, gh_token=read_gh_token,
+                 opencode=False, opencode_cli='auto', opencode_models=(), opencode_fetch=scan_opencode_models):
         self.path, self.fetch, self.clock = credentials, fetch, clock
         self.proxy_host_cfg, self.ssh_user, self.pool = proxy_host, ssh_user, pool
         self.proxy_fetch = proxy_fetch
@@ -500,6 +611,11 @@ class ClaudeCollector:
         self.gh_token = gh_token
         # monthly quotas move slowly: every 5 minutes is plenty
         self.copilot_poller = Poller(self.fetch_copilot_usage, max(interval, 300), background, clock) if copilot else None
+        self.opencode_cli = resolve_opencode_cli(opencode_cli) if opencode else None
+        self.opencode_models = tuple(opencode_models or ())
+        self.opencode_fetch = opencode_fetch
+        # models.dev catalog & opencode CLI change slowly: every 15 minutes is plenty
+        self.opencode_poller = Poller(self.fetch_opencode_usage, max(interval, 900), background, clock) if opencode else None
 
     def fetch_usage(self):
         c = self.creds
@@ -559,6 +675,9 @@ class ClaudeCollector:
         except OSError as e:
             raise OSError(str(e).replace(tok, '…')) from None
 
+    def fetch_opencode_usage(self):
+        return self.opencode_fetch(self.opencode_cli, fetch=self.fetch)
+
     def sample(self):
         self.creds = read_credentials(self.path)
         self.codex_creds = read_codex_credentials(self.codex_path) if self.codex_path else None
@@ -593,9 +712,17 @@ class ClaudeCollector:
             if gp.value:
                 copilot_limits = copilot_view(gp.value)
                 copilot_at = gp.at
-        extra_limits = local_limits + proxy_limits + codex_limits + copilot_limits
-        extra_at = local_at or proxy_at or codex_at or copilot_at
-        extra_err = ' · '.join(filter(None, (local_err, proxy_err, codex_err, copilot_err))) or None
+        opencode_limits, opencode_err, opencode_at = [], None, None
+        if self.opencode_poller:
+            op = self.opencode_poller.poll()
+            opencode_err = op.error.split(': ', 1)[-1] if op.error else None
+            if op.value:
+                opencode_limits = opencode_view(op.value, self.opencode_models)
+                opencode_err = opencode_err or op.value.get('error')
+                opencode_at = op.at
+        extra_limits = local_limits + proxy_limits + codex_limits + copilot_limits + opencode_limits
+        extra_at = local_at or proxy_at or codex_at or copilot_at or opencode_at
+        extra_err = ' · '.join(filter(None, (local_err, proxy_err, codex_err, copilot_err, opencode_err))) or None
         if not self.creds:
             if fallback_claude or extra_limits:
                 now = self.clock()
