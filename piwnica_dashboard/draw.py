@@ -934,7 +934,7 @@ class Dashboard:
             f = fixed[0]
             when = (None if not f.get('startAt') else
                     fmt_left(datetime.fromisoformat(f['startAt'].replace('Z', '+00:00')).timestamp() - time.time()))
-            self.text(cr, x + 12, y + 104, self.fit(cr, f'next fixed: {f.get("title")}' + (f' in {when}' if when else ''), 11, w - 24),
+            self.text(cr, x + 12, y + 104, self.fit(cr, f'next fixed: {f.get("title") or "?"}' + (f' in {when}' if when else ''), 11, w - 24),
                       11, TEXT)
         ch = n.get('chaos')
         if ch:
@@ -951,7 +951,7 @@ class Dashboard:
             self.row_bar(cr, x + 12, y + 166, w - 24, 'dzień', min(100, bar['pct']), value, ACCENT, 96)
         m = n.get('majster')
         if m:
-            self.row_bar(cr, x + 12, y + h - 14, w - 24, f'majster {m.get("level")}', m.get('percent') or 0,
+            self.row_bar(cr, x + 12, y + h - 14, w - 24, f'majster {m.get("level", "?")}', m.get('percent') or 0,
                          f'{m.get("totalXp", 0)} XP', ACCENT, 96)
 
     def draw_forge(self, cr, rect, d):

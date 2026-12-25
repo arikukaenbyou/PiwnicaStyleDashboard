@@ -43,7 +43,7 @@ Kod: `piwnica_dashboard/collect/updates.py`. Panel „updates” i `piwnica-dash
 | `items[].status` | `critical`, `attention`, `update`, `stale`, `unknown`, `ok` | kolejność, liczniki, kolor | nie liczy się w licznikach, ląduje na końcu |
 | `items[].kind` | tekst (`host`, `router`, `service`, `lxc`, …) | filtr `focus = "security"` i skrót typu | `?`, traktowane jak rutynowe |
 | `items[].id` | tekst; `cs:…` = aplikacja community-scripts | filtr i nazwa zastępcza | |
-| `items[].name` | tekst | nazwa w wierszu | `id` |
+| `items[].name` | tekst | nazwa w wierszu | `id`, a bez niego `?` |
 | `items[].reason` | tekst albo null | opis po prawej | wersja albo status |
 | `items[].version`, `latestVersion` | tekst albo null | opis i wypis w terminalu | pomijane |
 | `items[].pendingUpdates` | liczba albo null | przechodzi do danych panelu | pomijane |
@@ -117,11 +117,11 @@ Kod: `AfterlifeCollector.fetch_now` i `Dashboard.draw_now` (`draw.py`). Ten sam 
 | `now[].quest.title` | tekst | tytuł | `?` |
 | `now[].estimateMin` | liczba albo null | „~N min” | pomijane |
 | `now[].reasons` | lista tekstów | do dwóch powodów | pomijane |
-| `fixedSoon[].title`, `startAt` | tekst, ISO 8601 | „next fixed: … in …” | bez linii albo bez czasu |
+| `fixedSoon[].title`, `startAt` | tekst, ISO 8601 | „next fixed: … in …” | `?`, bez czasu; pusta lista = bez linii |
 | `chaos.score`, `level`, `levelLabel` | liczba, `calm`/`busy`/`heavy`, tekst | pasek chaosu | bez paska; brak liczby = 0 |
 | `chaos.biggest.label`, `count` | tekst, liczba | „most: …” | bez linii |
 | `dayBar.pct`, `reservePct` | liczby | pasek dnia i zapas (panel od 200 px) | bez paska |
-| `majster.level`, `percent`, `totalXp` | liczby | pasek poziomu na dole | bez paska |
+| `majster.level`, `percent`, `totalXp` | liczby | pasek poziomu na dole | `?`, 0; brak całego `majster` = bez paska |
 
 Gdy usługa nie odpowiada, cały panel pokazuje błąd (stary plan nie zostaje na ekranie). Bez tokenu: instrukcja,
 jak go założyć.
@@ -149,17 +149,19 @@ Kod: `collect/afterlife.py` (`game_view`). Najpierw lokalny stan agenta, z token
 | Pole | Typ | Do czego | Gdy brak |
 |---|---|---|---|
 | `game` | tekst | nazwa gry | `?` |
-| `resetAt.daily`, `resetAt.weekly` | ISO 8601 | odliczanie; po minionym resecie liczone co dobę i co tydzień | bez odliczania |
-| `period.daily` | tekst | które dniówki są dzisiejsze | porównanie z pustym |
-| `tasks[].period`, `periodKey`, `done`, `priority` | tekst, tekst, bool, tekst | „daily N/M” i kolor przy `critical` | zadanie bez `period` nie liczy się |
+| `resetAt.daily`, `resetAt.weekly` | ISO 8601 | odliczanie; po minionym resecie liczone co dobę i co tydzień; tygodniowego panel dziś nie rysuje | `--` |
+| `tasks[].period`, `done`, `priority` | tekst, bool, tekst | „daily N/M” (tylko `daily`) i kolor przy `critical` | zadanie bez `period` nie liczy się |
 | `tasks[].optional` | `true` | nie jest dniówką, nie liczy się jako zaległość | zwykłe zadanie |
 | `tasks[].resetAt` | ISO 8601 | zadanie z własnym zegarem: po tej chwili znów niezrobione | zegar gry |
-| `currencies[].premium`, `key`, `label`, `pullCost` | | waluta premium | bez waluty |
+| `currencies[].premium`, `key`, `label`, `pullCost` | bool, tekst, tekst, liczba | waluta premium; liczby losowań z `pullCost` panel dziś nie rysuje | bez `premium` bez waluty, bez `label` `key` |
 | `lastSnapshots[].currency`, `amount` | tekst, liczba | ilość waluty | bez ilości |
-| `events[].name`, `endsAt` | tekst, ISO 8601 | najbliższy koniec eventu | event bez `endsAt` pomijany |
-| `advice[].text`, `weight` | tekst, liczba | najważniejsza rada | bez rady |
+| `events[].name`, `endsAt` | tekst, ISO 8601 | najbliższy koniec eventu | `?`; event bez `endsAt` pomijany |
+| `advice[].text`, `weight` | tekst, liczba | najważniejsza rada; przechodzi do danych, panel jej dziś nie rysuje | bez rady |
 
 Gdy serwer nie odpowiada, zostaje lokalny stan agenta, a panel nie pokazuje błędu.
+
+`period` i `tasks[].periodKey` nie są czytane: serwer podaje każde zadanie raz, w jego bieżącym okresie, a zadanie
+z własnym zegarem ma inny klucz niż gra.
 
 <!-- przyklad: state -->
 ```json
@@ -182,8 +184,10 @@ Gdy serwer nie odpowiada, zostaje lokalny stan agenta, a panel nie pokazuje bł�
 
 Bez sieci, z katalogu danych Lunety (to też kontrakt, tylko z agentem na tym komputerze):
 
-- `luneta.db`: `state_cache(game, data, fetched_at)` (`data` = powyższy dokument, `fetched_at` w ms),
-  `kv(key, value)` z kluczami `analysis_agent`, `analysis_speech_remote`, `analysis_agent_tandem`.
+- `luneta.db`: `state_cache(game, data, fetched_at)` (`data` = powyższy dokument, ale tylko z polami, które zna
+  agent, `fetched_at` w ms). Agent nie zna `tasks[].optional` ani `tasks[].resetAt`: dopóki ich nie doda, przy
+  stanie z jego pamięci zadanie `optional` liczy się jak zwykłe, a zadanie z własnym zegarem według zegara gry.
+  Do tego `kv(key, value)` z kluczami `analysis_agent`, `analysis_speech_remote`, `analysis_agent_tandem`.
 - `analiza.db.progress.json`: `running`, `paused`, `index`, `of`, `done`, `errors`, `stage`, `etaS`,
   `mediaDoneS`, `mediaTotalS`, `nodes`, `node`, `peer`, `by_scan`, `pid`. Bez pliku: tabela `recordings(status, duration)`
   z `analiza.db`.

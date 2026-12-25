@@ -1,11 +1,17 @@
 """docs/CONTRACT.md against the code: the listed /api/ routes and the example documents."""
 import ast
+import contextlib
 import copy
+import io
 import json
 import pathlib
 import re
 import unittest
+from unittest import mock
 
+import cairo
+
+from piwnica_dashboard import __main__ as cli
 from piwnica_dashboard.collect import afterlife, updater_status, updates
 from piwnica_dashboard.draw import Dashboard
 
@@ -55,15 +61,32 @@ def example(name):
     return json.loads(m.group(1))
 
 
-def draw_now(doc):
+def draw(panel, data):
+    """The texts a panel puts down, drawn without fonts or a window."""
     dash = object.__new__(Dashboard)
     out = []
     dash.panel = lambda cr, rect, title: None
     dash.fit = lambda cr, s, size, w, bold=False: s
     dash.text = lambda cr, x, y, s, size, color, bold=False, align='left': out.append(s)
     dash.row_bar = lambda cr, x, y, w, label, pct, value, color=None, lw=None: out.append(f'{label}: {value}')
-    dash.draw_now(None, (0, 0, 440, 220), {'now': doc})
+    dash.panel_error = lambda cr, rect, lines: out.extend(s for s, _color in lines)
+    dash.bar = lambda *a: None
+    cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 8, 8))
+    getattr(dash, f'draw_{panel}')(cr, (0, 0, 440, 220), {panel: data})
     return out
+
+
+def draw_now(doc):
+    return draw('now', doc)
+
+
+def show_inventory(doc):
+    """The panel and `piwnica-dashboard updates` for an inventory document."""
+    out = io.StringIO()
+    with mock.patch.object(updates.UpdatesCollector, 'sample', lambda self: dict(updates.view(doc, NOW), error=None)), \
+            contextlib.redirect_stdout(out):
+        cli.cmd_updates({})
+    return draw('updates', updates.view(doc, NOW)) + [out.getvalue()]
 
 
 def without_each_field(doc):
@@ -126,15 +149,24 @@ class TestExamples(unittest.TestCase):
         self.assertEqual(afterlife.game_view(state, NOW)['done'], 2)
         self.assertEqual(afterlife.game_view(state, afterlife.iso('2026-01-06T06:00:00Z'))['done'], 0)
 
-    def test_a_missing_field_never_raises(self):
-        readers = {'inventory': lambda d: updates.view(d, NOW),
-                   'updater': lambda d: updater_status.view(d, NOW, NOW, 300),
+    def test_the_agents_cache_without_the_task_rules(self):
+        # the Luneta agent stores only the fields it knows: no `resetAt`, no `optional`
+        state = example('state')
+        for t in state['tasks']:
+            t.pop('resetAt', None)
+            t.pop('optional', None)
+        g = afterlife.game_view(state, NOW)
+        self.assertEqual((g['done'], g['tasks'], g['critical_left']), (1, 3, 1))
+
+    def test_a_missing_field_never_raises_nor_shows_none(self):
+        readers = {'inventory': show_inventory,
+                   'updater': lambda d: draw('updates', {'updater': updater_status.view(d, NOW, NOW, 300)}),
                    'now': draw_now,
-                   'state': lambda d: afterlife.game_view(d, NOW)}
+                   'state': lambda d: draw('luneta', {'games': [afterlife.game_view(d, NOW)]})}
         for name, read in readers.items():
             for path, doc in without_each_field(example(name)):
                 with self.subTest(name, path=path):
-                    read(doc)
+                    self.assertNotIn('None', ' '.join(read(doc)))
 
 
 if __name__ == '__main__':
