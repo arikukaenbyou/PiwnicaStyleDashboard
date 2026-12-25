@@ -294,6 +294,9 @@ The collectors are tested on fake `/proc` and `/sys` trees (Intel i915/xe, AMD, 
 NVMe, Super I/O), plus monitor choice, config, panel layout around the example character and the rendered
 frame (nothing is drawn over the character). CI runs them in an Arch Linux container.
 
+What the dashboard reads from other services (routes, fields, what shows when they are missing) is written
+down in [docs/CONTRACT.md](docs/CONTRACT.md) (in Polish); `tests/test_contract.py` keeps it honest.
+
 ## Licence
 
 MIT for the code, see [LICENSE](LICENSE). Characters and artwork are not covered: the author's character

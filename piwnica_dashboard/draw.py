@@ -921,11 +921,11 @@ class Dashboard:
         now = n.get('now') or []
         if now:
             q = now[0]
-            self.text(cr, x + 12, y + 46, self.fit(cr, q['quest'].get('title') or '?', 13, w - 24, bold=True), 13, TEXT, bold=True)
+            self.text(cr, x + 12, y + 46, self.fit(cr, (q.get('quest') or {}).get('title') or '?', 13, w - 24, bold=True), 13, TEXT, bold=True)
             why = ' · '.join(filter(None, [f'~{q["estimateMin"]} min' if q.get('estimateMin') else '', *(q.get('reasons') or [])[:2]]))
             self.text(cr, x + 12, y + 64, self.fit(cr, why, 11, w - 24), 11, MUTED)
             if len(now) > 1:
-                self.text(cr, x + 12, y + 82, self.fit(cr, 'or: ' + ' · '.join(a['quest'].get('title') or '' for a in now[1:3]),
+                self.text(cr, x + 12, y + 82, self.fit(cr, 'or: ' + ' · '.join((a.get('quest') or {}).get('title') or '' for a in now[1:3]),
                                                        10, w - 24), 10, DIM)
         else:
             self.text(cr, x + 12, y + 46, 'nothing urgent', 13, ACCENT, bold=True)
@@ -940,8 +940,8 @@ class Dashboard:
         if ch:
             col = {'calm': ACCENT, 'busy': WARN, 'heavy': DANGER}.get(ch.get('level'), ACCENT)
             big = ch.get('biggest') or {}
-            self.row_bar(cr, x + 12, y + 128, w - 24, 'chaos', min(100, ch.get('score', 0)),
-                         f'{ch.get("score", 0)} {ch.get("levelLabel") or ch.get("level") or ""}', col, 64)
+            self.row_bar(cr, x + 12, y + 128, w - 24, 'chaos', min(100, ch.get('score') or 0),
+                         f'{ch.get("score") or 0} {ch.get("levelLabel") or ch.get("level") or ""}', col, 64)
             if big.get('label'):
                 self.text(cr, x + 12, y + 144, self.fit(cr, f'most: {big["label"]} ({big.get("count", 0)})', 10, w - 24), 10, DIM)
         bar = n.get('dayBar')  # the server's day bar and reserve; null or an old server: the panel stays as it was
