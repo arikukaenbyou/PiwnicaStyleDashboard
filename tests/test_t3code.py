@@ -110,6 +110,18 @@ class TestT3Code(unittest.TestCase):
         self.assertEqual(r['items'], [])
         self.assertIn('T3 Code state', r['error'])
 
+    def test_the_project_in_hand_and_the_threads_at_work(self):
+        self.t3.db.execute("insert into projection_projects values ('p2', 'Luneta', '/repos/luneta')")
+        self.t3.thread('work', status='running', seen=NOW - 1200)
+        self.t3.thread('child', status='running', seen=NOW - 10, lineage={'relationshipToParent': 'subagent', 'parentThreadId': 'work'})
+        self.t3.thread('seen', seen=NOW - 60)
+        self.t3.db.execute("update orchestration_v2_projection_threads set project_id = 'p2' where thread_id = 'seen'")
+        self.t3.db.commit()
+        r = t3code.waiting(self.t3.home, now=NOW)
+        self.assertEqual((r['here'], r['working']), ({'project': 'Luneta', 'path': '/repos/luneta'}, 1))
+        r = t3code.waiting(self.t3.home, now=NOW + 3600)  # opened too long ago
+        self.assertEqual((r['here'], r['working']), (None, 1))
+
     def test_collector_answers_without_blocking(self):
         self.t3.thread('ask', status='waiting', pending=1)
         c = t3code.T3Collector(self.t3.home, background=False)

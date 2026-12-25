@@ -104,9 +104,9 @@ class TestWiseOne(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def make(self, **sec):
+    def make(self, front=lambda: None, **sec):
         sec.setdefault('vikunja_url', 'https://v.example')
-        return wo.WiseOne(sec, path=self.path, clock=self.clock, log=lambda s: None, spawn=lambda fn: fn(),
+        return wo.WiseOne(sec, path=self.path, clock=self.clock, log=lambda s: None, spawn=lambda fn: fn(), front=front,
                           triager=lambda c: (self.triaged.append(c['id']), self.verdict)[1],
                           launcher=lambda s, spec, why: (self.launches.append((s['id'], spec['model'])), self.launch_result)[1])
 
@@ -168,6 +168,52 @@ class TestWiseOne(unittest.TestCase):
         self.later(3600)  # a game, no steps
         w.resume()
         self.assertEqual(w.step()['key'], 't3:a')
+
+    def test_the_project_in_hand_goes_first_and_she_says_so(self):
+        other = dict(t3_item('other'), project='Luneta', path='/luneta', at=NOON)
+        urgent = dict(t3_item('urgent', kind='question'), project='Luneta', path='/luneta')
+        mine = t3_item('mine', kind='finished')
+        t3 = {'items': [dict(other, kind='finished'), mine], 'here': {'project': 'Piwnica', 'path': '/r'}, 'working': 2}
+        w = self.make()
+        w.feed(t3=t3)
+        q = w.step()
+        self.assertEqual(q['key'], 't3:mine')
+        self.assertTrue(q['text'].startswith('Jesteś przy „Piwnica”, więc to najpierw. „Panel”'), q['text'])
+        w = self.make()
+        w.feed(t3=dict(t3, items=[urgent, mine]))
+        self.assertEqual(w.step()['key'], 't3:urgent')  # a decision still goes before a finished thread
+        w = self.make(context=False)
+        w.feed(t3=t3)
+        q = w.step()
+        self.assertEqual((q['key'], q['text']), ('t3:other', '„Panel” (Luneta) skończył pracę. Zerkniesz?'))
+
+    def test_proposals_the_repo_in_hand_first_within_a_priority(self):
+        w = self.make()
+        here = {'items': [], 'here': {'project': 'x', 'path': '/repos/b'}, 'working': 3}
+        w.feed(t3=here, vik={'due': [], 'candidates': [dict(cand(1, path='/repos/a'), priority=3), cand(2, path='/repos/a'),
+                                                       cand(3, path='/repos/b')]})
+        w.step()
+        q = w.step()
+        self.assertEqual(q['key'], 'task:1')  # the owner's priority wins
+        self.assertTrue(q['text'].startswith('W T3 już pracują 3 wątki. #1'), q['text'])
+        w.answer(q['id'], 'skip')
+        self.later(4 * 3600)
+        w.step()
+        self.assertEqual(w.step()['key'], 'task:3')
+
+    def test_the_program_in_front_is_asked_for_once_per_question(self):
+        asked = []
+        w = self.make(front=lambda: asked.append(1) or 'VS Code')
+        w.step()
+        self.assertEqual(asked, [])  # nothing to ask about: no xprop
+        w.feed(t3={'items': [t3_item()]})
+        self.assertTrue(w.step()['text'].startswith('Przerywam na chwilę (VS Code). W „Piwnica”'))
+        w.step()
+        self.assertEqual(asked, [1])
+        w = self.make(front=lambda: asked.append(1))
+        w.feed(t3={'items': [t3_item()]}, game=True)
+        self.assertTrue(w.step()['text'].startswith('Grasz, więc krótko. '))
+        self.assertEqual(asked, [1])
 
     def test_quiet_hours(self):
         w = self.make(quiet_hours=[11, 13])

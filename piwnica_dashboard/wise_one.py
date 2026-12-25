@@ -4,7 +4,8 @@ task to hand to an agent, when and on which model (Sonnet by default, Opus for a
 Pure logic, no GTK: app.py feeds it the collectors' results (collect/t3code.py, collect/vikunja.py, the
 Claude limits) and shows the question step() returns in the character's speech bubble (mascot.py);
 a click comes back through answer(). One question at a time, with a pause between two of them and
-none in the quiet hours.
+none in the quiet hours. What concerns the project in hand comes first, and a short sentence says
+what she noticed (context.py; `context = false` in [wise_one] turns both off).
 
 Asked about a task, the owner picks a time; at that time a T3 Code thread is started for it (`t3 thread
 start`, in a new worktree) with the model triage.py chose, unless the week's limit for that model is
@@ -21,6 +22,7 @@ import subprocess
 import threading
 import time
 
+from . import context
 from . import triage as triage_mod
 
 FOREVER = 4102444800  # 2100-01-01: "do not ask about this again" (until its signature changes)
@@ -203,7 +205,8 @@ def in_thread(fn):
 class WiseOne:
     """Decides what Wise One asks next and what an answer does."""
 
-    def __init__(self, sec, path=None, clock=time.time, log=print, spawn=in_thread, triager=None, launcher=None):
+    def __init__(self, sec, path=None, clock=time.time, log=print, spawn=in_thread, triager=None, launcher=None,
+                 front=context.front_app):
         self.sec = sec or {}
         self.path = path or state_path()
         self.clock, self.log, self.spawn = clock, log, spawn
@@ -212,7 +215,8 @@ class WiseOne:
         self.launcher = launcher or (lambda task, spec, reason: launch(task, spec, reason, t3=self.sec.get('t3', 't3')))
         self.models = {k: dict(DEFAULT_MODELS[k], **(self.sec.get('models') or {}).get(k, {})) for k in DEFAULT_MODELS}
         self.lock = threading.RLock()
-        self.t3, self.vik, self.limits = {}, {}, []
+        self.t3, self.vik, self.limits, self.game = {}, {}, [], False
+        self.front = front if self.sec.get('context', True) else None
         self.current = None  # the question on screen
         self.shown_at = 0.0
         self.triaging = None
@@ -277,7 +281,8 @@ class WiseOne:
         self.st['notes'] = self.st['notes'][-10:]
 
     # -- input -----------------------------------------------------------------------------------
-    def feed(self, t3=None, vik=None, limits=None):
+    def feed(self, t3=None, vik=None, limits=None, game=False):
+        self.game = game
         if t3 is not None:
             self.t3 = t3
         if vik is not None:
@@ -328,15 +333,30 @@ class WiseOne:
                                [('go', 'Odpal'), ('tomorrow', 'Jutro'), ('cancel', 'Anuluj')], task=s['id'])
         return None
 
+    def _here(self, path, name=None):
+        return self.front is not None and context.same_project((self.t3 or {}).get('here'), path, name)
+
+    def _in_context(self, q):
+        """The question with the sentence on what the owner is doing (only now is the X server asked)."""
+        if self.front is not None and q['kind'] in ('t3', 'due', 'task'):
+            t3 = self.t3 or {}
+            say = context.sentence(q['kind'], q.pop('same', False), t3.get('here'), t3.get('working') or 0,
+                                   None if self.game else self.front(), self.game)
+            q['text'] = f'{say} {q["text"]}' if say else q['text']
+        return q
+
     def _t3_question(self, now):
         kinds = self.sec.get('t3_ask') or list(T3_TEXT)
-        for it in (self.t3 or {}).get('items') or ():
+        order = list(T3_TEXT)
+        for it in sorted((self.t3 or {}).get('items') or (),
+                         key=lambda it: (order.index(it['kind']), not self._here(it.get('path'), it['project']))):
             key = f't3:{it["id"]}'
             if it['kind'] not in kinds or self.quiet(key, it.get('run'), now):
                 continue
             head, text = T3_TEXT[it['kind']]
             return self._q(key, it.get('run'), 't3', head, text.format(title=it['title'], project=it['project'] or 'T3'),
-                           [('open', 'Otwórz'), ('later', 'Za godzinę'), ('skip', 'Pomiń')], link=it.get('link'))
+                           [('open', 'Otwórz'), ('later', 'Za godzinę'), ('skip', 'Pomiń')], link=it.get('link'),
+                           same=self._here(it.get('path'), it['project']))
         return None
 
     def _candidate(self, tid):
@@ -401,13 +421,14 @@ class WiseOne:
         return self._q(f'task:{c["id"]}', c.get('updated'), 'task', 'Co robimy?',
                        f'#{c["id"]} „{c["title"]}” ({c["repo"]}): proponuję {label}.{why} Kiedy?',
                        slots + [(f'model:{other}', f'{self.models[other]["label"]} zamiast'), ('skip', 'Nie teraz')],
-                       task=c['id'], model=model)
+                       task=c['id'], model=model, same=self._here(c.get('path')))
 
     def _propose_question(self, now):
         every = float(self.sec.get('propose_every_h', 3)) * 3600
         if now - self.st['last_propose'] < every:
             return None
-        for c in (self.vik or {}).get('candidates') or ():
+        for c in sorted((self.vik or {}).get('candidates') or (),
+                        key=lambda c: (-(c.get('priority') or 0), not self._here(c.get('path')))):
             key = f'task:{c["id"]}'
             if self.quiet(key, c.get('updated'), now) or any(s['id'] == c['id'] for s in self.st['scheduled']):
                 continue
@@ -475,7 +496,7 @@ class WiseOne:
                          self._propose_question):
                 q = make(now)
                 if q is not None:
-                    self.current, self.shown_at = q, now
+                    self.current, self.shown_at = self._in_context(q), now
                     return q
             return None
 

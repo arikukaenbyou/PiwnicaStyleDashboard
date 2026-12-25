@@ -263,6 +263,10 @@ none in `quiet_hours`; one left unanswered for 10 minutes steps aside for an hou
   worktree (Sonnet 5.5 medium or Opus 5.5 high, see `[wise_one.models.*]`). If the week's Claude limit for that
   model is at `limit_gate`% or more, or the start is late (the dashboard was off), it asks first.
 
+It notices what you are doing: questions about the project whose T3 Code thread you opened last (within half an
+hour) come first, and a short sentence says why it asks now (a game, that project, how many threads already work,
+or the program in front, by its name; window titles are never read). `context = false` turns it off.
+
 ```sh
 piwnica-dashboard wise-one            # what it would ask about now, the verdicts, the scheduled starts
 piwnica-dashboard wise-one --triage   # judge the candidates without a verdict now
@@ -351,6 +355,9 @@ kliknięcia i omija postać na tapecie (maska holdout).
   i o to, które zadanie dać agentowi, kiedy i jakim modelem: Sonnet 5.5, a Opus 5.5 przy trudnym (ocena krótkim
   `claude -p` na Sonnecie). O wybranej porze sama odpala wątek T3 w nowym worktree. Przy prawie zużytym limicie
   tygodnia pyta jeszcze raz. Do Vikunji nic nie pisze. `piwnica-dashboard wise-one` pokazuje, o co by zapytała.
+  Widzi, co teraz robisz: najpierw pyta o projekt, którego wątek T3 otwierałeś ostatnio, i jednym zdaniem mówi,
+  co zauważyła (gra, ten projekt, liczba pracujących wątków albo nazwa programu na wierzchu, nigdy tytuł okna).
+  Wyłącza to `context = false`.
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.
   Miejsce, które dotyka postaci, wychodzi poza ekran albo nachodzi na inny panel, jest pomijane.
 - **Licencja:** MIT tylko dla kodu. Postać **Wise One** (imię, wizerunek, grafiki, model Live2D) jest chroniona,

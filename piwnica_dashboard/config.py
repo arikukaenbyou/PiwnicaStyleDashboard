@@ -46,7 +46,7 @@ DEFAULTS = {
                  'claude': 'claude', 'triage_model': 'claude-sonnet-5-5', 'triage_daily': 10,
                  'slots': ['teraz', '20:00', 'jutro 9:00'], 'models': {}, 'limit_gate': 90, 'late_minutes': 20,
                  'quiet_hours': [23, 8], 'in_games': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
-                 'propose_every_h': 3, 'skip_task_h': 24},
+                 'propose_every_h': 3, 'skip_task_h': 24, 'context': True},
 }
 
 TEMPLATE = """\
@@ -312,6 +312,10 @@ ask_every = 90
 ask_timeout_min = 10
 # Hours between two task proposals.
 propose_every_h = 3
+# What you are doing now: questions about the project whose T3 Code thread you opened last (half an hour) come
+# first, and a short sentence says what she noticed (a game, that project, threads at work, the program in
+# front -- its name only, never the window title).
+context = true
 """
 
 

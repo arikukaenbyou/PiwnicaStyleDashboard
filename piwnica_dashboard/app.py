@@ -128,8 +128,8 @@ class App:
             for b in self.boards:
                 if b.scene.dash is not None:
                     self.mascot.set_cutouts(b.scene.dash.rects.values())
-        self.paused = False
-        self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits, lambda: self.paused)
+        self.paused = self.playing = False
+        self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits, lambda: self.paused, lambda: self.playing)
         watch = AnvilWatch.from_config(cfg, self.strike, log=lambda s: print(s, flush=True))
         if watch is not None:
             GLib.timeout_add_seconds(2, watch.tick)
@@ -171,7 +171,8 @@ class App:
     def check_fullscreen(self):
         """A game or a fullscreen window switches the traces off; the dashboard monitor keeps
         running (display.dashboard_in_games) -- it is there to watch the game's load."""
-        fs = game_running() or is_fullscreen_focused()
+        self.playing = game_running()
+        fs = self.playing or is_fullscreen_focused()
         if fs == self.paused:
             return True
         self.paused = fs
@@ -223,20 +224,21 @@ class WiseOneDriver:
     collectors poll T3 Code and Vikunja in their own threads). Needs the character on screen."""
 
     @classmethod
-    def start(cls, cfg, mascot, limits, game=lambda: False):
+    def start(cls, cfg, mascot, limits, game=lambda: False, playing=lambda: False):
         sec = cfg.get('wise_one') or {}
         if not sec.get('enabled'):
             return None
         if mascot is None:
             print(f'{TITLE}: wise one off, it needs the [mascot] character', flush=True)
             return None
-        return cls(sec, mascot, limits, game)
+        return cls(sec, mascot, limits, game, playing)
 
-    def __init__(self, sec, mascot, limits, game=lambda: False):
+    def __init__(self, sec, mascot, limits, game=lambda: False, playing=lambda: False):
+        # game(): a game or anything fullscreen, the questions may have to wait; playing(): really a game
         from . import wise_one
         from .collect.t3code import T3Collector
         from .collect.vikunja import VikunjaCollector
-        self.mod, self.mascot, self.limits, self.game = wise_one, mascot, limits, game
+        self.mod, self.mascot, self.limits, self.game, self.playing = wise_one, mascot, limits, game, playing
         self.ask_in_games = bool(sec.get('in_games', False))
         self.wise = wise_one.WiseOne(sec, log=lambda s: print(s, flush=True))
         self.t3 = T3Collector(sec.get('t3_home', '~/.t3'), interval=int(sec.get('t3_interval', 30)))
@@ -266,7 +268,8 @@ class WiseOneDriver:
         if self.away:
             self.away = False
             self.wise.resume()
-        self.wise.feed(t3=self.t3.sample(), vik=self.vik.sample() if self.vik else None, limits=self.limits())
+        self.wise.feed(t3=self.t3.sample(), vik=self.vik.sample() if self.vik else None, limits=self.limits(),
+                       game=self.playing())
         q = self.wise.step()
         if q is None:
             m.unask()

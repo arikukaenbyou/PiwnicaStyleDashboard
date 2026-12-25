@@ -1,5 +1,6 @@
 """T3 Code threads that wait for the owner: a question or an approval, a plan to accept, a run that failed,
-or a finished run nobody has looked at yet.
+or a finished run nobody has looked at yet. Also what is going on there: the project of the thread looked at
+last and how many threads are at work.
 
 Read straight from T3 Code's state database (~/.t3/userdata/statev2.sqlite) opened read-only: one query
 for every project, a few milliseconds. The `t3` CLI would cost ~0.9 s of CPU per call (it mounts the
@@ -20,6 +21,7 @@ DEFAULT_HOME = '~/.t3'
 LINK = 'https://app.t3.codes/threads/{env}/{thread}'
 # what the owner is asked about, most urgent first
 KINDS = ('question', 'plan', 'failed', 'finished')
+HERE_MIN = 30  # a thread opened longer ago says nothing about what the owner does now
 
 QUERY = """
 select t.thread_id, t.project_id, t.title, t.interaction_mode, t.payload_json, t.updated_at,
@@ -78,9 +80,22 @@ def classify(row, now):
     return None
 
 
+def in_hand(rows, now):
+    """({'project', 'path'} of the thread the owner opened last, within HERE_MIN, or None; threads at work)."""
+    here, seen, working = None, now - HERE_MIN * 60, 0
+    for r in rows:
+        if (r['payload'].get('lineage') or {}).get('parentThreadId'):
+            continue  # a subagent works for its parent, which is counted already
+        working += r.get('status') == 'running'
+        at = iso_ts(r['payload'].get('lastVisitedAt')) or 0
+        if at > seen and r.get('project'):
+            here, seen = {'project': r['project'], 'path': r.get('workspace_root') or ''}, at
+    return here, working
+
+
 def waiting(home=DEFAULT_HOME, now=None, max_age_days=7, connect=sqlite3.connect):
-    """{'items': [{'id', 'kind', 'title', 'project', 'path', 'link', 'run', 'at'}], 'error'} -- the threads that
-    wait for the owner, most urgent kind first, newest first within a kind."""
+    """{'items': [{'id', 'kind', 'title', 'project', 'path', 'link', 'run', 'at'}], 'here', 'working', 'error'} --
+    the threads that wait for the owner, most urgent kind first, newest first within a kind, and in_hand()."""
     now = time.time() if now is None else now
     home = os.path.expanduser(home)
     db = os.path.join(home, 'userdata', 'statev2.sqlite')
@@ -111,7 +126,8 @@ def waiting(home=DEFAULT_HOME, now=None, max_age_days=7, connect=sqlite3.connect
                       'link': LINK.format(env=env, thread=r['thread_id']) if env else '',
                       'run': r.get('run_id') or '', 'at': iso_ts(r.get('completed_at')) or iso_ts(r.get('updated_at')) or 0})
     items.sort(key=lambda it: (KINDS.index(it['kind']), -it['at']))
-    return {'items': items, 'link_base': LINK.format(env=env, thread='').rstrip('/') if env else '', 'error': None}
+    here, working = in_hand(rows, now)
+    return {'items': items, 'here': here, 'working': working, 'link_base': LINK.format(env=env, thread='').rstrip('/') if env else '', 'error': None}
 
 
 class T3Collector:
