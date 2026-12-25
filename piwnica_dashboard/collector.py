@@ -76,6 +76,8 @@ class Collector:
                 antigravity_cli=cl.get('antigravity', 'auto'),
                 codex_credentials=cl.get('codex_credentials', '~/.codex/auth.json'),
                 copilot=bool(cl.get('copilot', True)),
+                opencode=bool(cl.get('opencode', True)),
+                opencode_models=cl.get('opencode_models') or (),
             )
         fg = cfg.get('forge', {})
         if fg.get('enabled', True):
@@ -298,7 +300,16 @@ class DemoCollector:
                                   {'kind': 'copilot_chat', 'label': 'copilot chat', 'short_label': 'chat', 'group': 'Copilot',
                                    'pct': 0.0, 'severity': 'normal', 'resets_at': time.time() + 19 * 86400},
                                   {'kind': 'copilot_completions', 'label': 'copilot completions', 'short_label': 'compl.',
-                                   'group': 'Copilot', 'pct': 12.0, 'severity': 'normal', 'resets_at': time.time() + 19 * 86400}],
+                                   'group': 'Copilot', 'pct': 12.0, 'severity': 'normal', 'resets_at': time.time() + 19 * 86400},
+                                  {'kind': 'opencode_opencode/deepseek-v4.1-flash-free', 'label': 'opencode/deepseek-v4.1-flash-free',
+                                   'short_label': 'deepseek-v4.1-flash', 'group': 'OpenCode', 'pct': 0.0, 'severity': 'normal',
+                                   'resets_at': None, 'value': 'ok · 200K'},
+                                  {'kind': 'opencode_opencode/subq-savant-1.4-free', 'label': 'opencode/subq-savant-1.4-free',
+                                   'short_label': 'subq-savant-1.4', 'group': 'OpenCode', 'pct': 0.0, 'severity': 'normal',
+                                   'resets_at': None, 'value': 'beta · 4M'},
+                                  {'kind': 'opencode_opencode/inkling-2-small-free', 'label': 'opencode/inkling-2-small-free',
+                                   'short_label': 'inkling-2-small', 'group': 'OpenCode', 'pct': 100.0, 'severity': 'critical',
+                                   'resets_at': None, 'value': 'off · 2026-11-12'}],
                        'extra': None, 'breakdown': [{'name': 'Claude Code', 'pct': 99.0}, {'name': 'Cowork', 'pct': 1.0}]},
             'builds': {
                 'error': None, 'total': 3, 'active': 2, 'age': 4.0,

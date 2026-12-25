@@ -253,6 +253,8 @@ def cmd_claude(cfg, as_json=False):
         antigravity_cli=cl.get('antigravity', 'auto'),
         codex_credentials=cl.get('codex_credentials', '~/.codex/auth.json'),
         copilot=bool(cl.get('copilot', True)),
+        opencode=bool(cl.get('opencode', True)),
+        opencode_models=cl.get('opencode_models') or (),
     ).sample()
     if 'limits' not in data:
         print(f'Claude limits unavailable: {data.get("error")}')
@@ -269,6 +271,10 @@ def cmd_claude(cfg, as_json=False):
             hdr = f'{grp} ({data["plan"]})' if grp == 'Claude' and data.get('plan') else grp
             print(f'{hdr}:')
         lbl = lim.get('short_label') or lim['label']
+        val = lim.get('value')
+        if val:
+            print(f'  {lbl:<22} {val}' + (f'  ({lim["severity"]})' if lim['severity'] != 'normal' else ''))
+            continue
         reset = f'  resets {fmt_at(lim["resets_at"])} (in {fmt_left(lim["resets_at"] - now)})' if lim.get('resets_at') else ''
         sh = lim.get('share')
         share = f'  ({sh["used"]:g}/{sh["allowance"]:g} of the week)' if sh else ''

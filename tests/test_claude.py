@@ -405,5 +405,44 @@ class TestCopilot(unittest.TestCase):
         self.assertEqual([l['group'] for l in c.sample()['limits']], ['Copilot', 'Copilot'])
 
 
+class TestOpenCode(unittest.TestCase):
+    CATALOG = {
+        'deepseek-v4.1-flash-free': {'status': None, 'release_date': '2026-10-17', 'last_updated': '2026-10-17',
+                                     'limit': {'context': 200000, 'output': 32000}},
+        'subq-savant-1.4-free': {'status': 'beta', 'release_date': '2026-12-04', 'last_updated': '2026-12-04',
+                                 'limit': {'context': 4194304, 'output': 4194304}},
+        'inkling-2-small-free': {'status': 'deprecated', 'release_date': '2026-11-05', 'last_updated': '2026-11-12',
+                                 'limit': {'context': 1048576, 'output': 262144}},
+        'flint-40b-free': {'status': 'deprecated', 'release_date': '2026-10-21', 'last_updated': '2026-10-21',
+                           'limit': {'context': 262144, 'output': 65536}},
+    }
+
+    def test_opencode_view_status_limits_and_deactivation(self):
+        doc = {'local': ['opencode/deepseek-v4.1-flash-free', 'opencode/subq-savant-1.4-free', 'ollama/qwen2.5-coder:32b'],
+               'catalog': self.CATALOG}
+        rows = claude.opencode_view(doc, tracked=['removed-model-free'], max_deprecated=2)
+        self.assertEqual(
+            [(r['group'], r['short_label'], r['pct'], r['severity'], r['value']) for r in rows],
+            [('OpenCode', 'deepseek-v4.1-flash', 0.0, 'normal', 'ok · 200K'),
+             ('OpenCode', 'subq-savant-1.4', 0.0, 'normal', 'beta · 4M'),
+             ('OpenCode', 'removed-model', 100.0, 'critical', 'inactive'),
+             ('OpenCode', 'inkling-2-small', 100.0, 'critical', 'off · 2026-11-12'),
+             ('OpenCode', 'flint-40b', 100.0, 'critical', 'deprecated')],
+        )
+
+    def test_scan_and_collector_opencode(self):
+        proc = mock.Mock(returncode=0, stdout='opencode/deepseek-v4.1-flash-free\n', stderr='')
+        res = claude.scan_opencode_models(
+            '/usr/bin/opencode',
+            fetch=lambda url, hdrs, **kw: {'opencode': {'models': self.CATALOG}},
+            runner=lambda *a, **kw: proc,
+        )
+        self.assertEqual(res['local'], ['opencode/deepseek-v4.1-flash-free'])
+        c = claude.ClaudeCollector('/nonexistent', background=False, opencode=True,
+                                   opencode_fetch=lambda *a, **kw: res)
+        sample = c.sample()
+        self.assertTrue(any(l['group'] == 'OpenCode' and l['value'] == 'ok · 200K' for l in sample['limits']))
+
+
 if __name__ == '__main__':
     unittest.main()
