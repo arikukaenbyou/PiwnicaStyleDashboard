@@ -273,7 +273,28 @@ class TestCollector(unittest.TestCase):
         self.now += claude.MAX_BACKOFF
         c.sample()
         self.assertEqual((c.poller.fails, c.sample()['error']), (0, None))
-        self.assertEqual(c.poller.interval, c.interval)
+        self.assertEqual(c.poller.interval, claude.MAX_BACKOFF)  # the pace that got an answer stays …
+        for _ in range(5):
+            self.now += claude.CALM
+            c.sample()
+        self.assertEqual(c.poller.interval, c.interval)  # … and after calm hours it is back to normal
+
+    def test_pace_settles_where_the_endpoint_answers(self):
+        self.write(expires_at=1e9)
+        asked, refused = [-1e9], []
+        def fetch(url, h, **kw):  # refuses requests closer together than 100 s
+            gap = self.now - asked[-1]
+            asked.append(self.now)
+            if gap < 100:
+                refused.append(self.now)
+                raise OSError('HTTP 429 rate_limit_error')
+            return DOC
+        c = self.collector(fetch)
+        for _ in range(24 * 60):  # a day, sampled every minute
+            c.sample()
+            self.now += 60
+        self.assertLessEqual(len(refused), 24)  # was 480: one after every answer
+        self.assertGreater(len(asked), 600)  # and still about every two minutes
 
     def test_window_past_its_reset_shows_zero(self):
         doc = {'limits': [{'kind': 'session', 'percent': 100, 'severity': 'critical',

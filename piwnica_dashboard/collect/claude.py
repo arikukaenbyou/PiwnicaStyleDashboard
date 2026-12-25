@@ -419,6 +419,7 @@ def copilot_view(doc):
 
 
 MAX_BACKOFF = 900
+CALM = 3600  # seconds without a refusal before the usage request is tried twice as often
 
 
 def _rolled(limits, now):
@@ -490,6 +491,7 @@ class ClaudeCollector:
         self.creds = None
         self.codex_creds = None
         self.interval = interval
+        self.pace, self.paced_at = interval, 0.0  # seconds between usage requests, see _keep_pace
         self.poller = Poller(self.fetch_usage, interval, background, clock)
         self.proxy_poller = Poller(self.fetch_proxy_usage, interval, background, clock) if proxy_host else None
         # the local `agy usage` call takes a couple of seconds and quota moves slowly
@@ -506,11 +508,24 @@ class ClaudeCollector:
         if c['expires_at'] and c['expires_at'] <= self.clock():
             raise OSError(EXPIRED)
         try:
-            return self.fetch(USAGE_URL, {'Authorization': f'Bearer {c["token"]}', 'anthropic-beta': 'oauth-2025-04-20',
-                                          'User-Agent': 'piwnica-dashboard'}, timeout=10)
+            doc = self.fetch(USAGE_URL, {'Authorization': f'Bearer {c["token"]}', 'anthropic-beta': 'oauth-2025-04-20',
+                                         'User-Agent': 'piwnica-dashboard'}, timeout=10)
         except OSError as e:
             msg = str(e).replace(c['token'], '…')
+            if msg.startswith('HTTP 429'):
+                self._keep_pace(refused=True)
             raise OSError(EXPIRED if msg.startswith('HTTP 401') else msg) from None
+        self._keep_pace(refused=False)
+        return doc
+
+    def _keep_pace(self, refused):
+        """HTTP 429: every refusal halves the rate, down to one request per 15 min. The rate that got an answer
+        stays for an hour; going straight back to a minute got every second request refused."""
+        now = self.clock()
+        if refused:
+            self.pace, self.paced_at = min(self.pace * 2, MAX_BACKOFF), now
+        elif self.pace > self.interval and now - self.paced_at >= CALM:
+            self.pace, self.paced_at = max(self.pace / 2, self.interval), now
 
     def fetch_proxy_usage(self):
         host = resolve_proxy_host(self.proxy_host_cfg)
@@ -589,9 +604,7 @@ class ClaudeCollector:
                         'error': ' · '.join(filter(None, ('no local credentials', extra_err)))}
             return {'error': 'no credentials'}
         p = self.poller.poll()
-        # HTTP 429: polling every minute keeps the endpoint rate-limited, back off up to 15 min
-        throttled = bool(p.error and 'HTTP 429' in p.error)
-        p.interval = min(self.interval * 2 ** min(p.fails, 4), MAX_BACKOFF) if throttled else self.interval
+        p.interval = max(self.pace, self.interval)
         err = p.error.split(': ', 1)[-1] if p.error else None  # Poller prefixes the exception type
         if err and not p.value and fallback_claude and err.startswith('HTTP 429'):
             err = None
