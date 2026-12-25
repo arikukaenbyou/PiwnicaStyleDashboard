@@ -66,11 +66,12 @@ class TestView(unittest.TestCase):
         doc = {'limits': [
             {'kind': 'weekly_scoped', 'percent': 28, 'percent_precise': 28.4, 'severity': 'normal',
              'scope': 'claude-sonnet-4-5-20250929'},
-            {'kind': 'weekly_scoped', 'percent': 3, 'severity': 'normal', 'scope': {'model': 'opus'}}],
+            {'kind': 'weekly_scoped', 'percent': 3, 'severity': 'normal', 'scope': {'model': 'opus'}},
+            {'kind': 'weekly_scoped', 'percent': 5, 'scope': {'model': {'id': None, 'display_name': 'Sonnet'}}}],
             'weekly_scoped_shares': [{'limit_index': 0, 'used_percent_of_weekly': 14,
                                       'allowance_percent_of_weekly': 50}]}
         v = claude.view(doc, 0)
-        self.assertEqual([l['label'] for l in v['limits']], ['week sonnet-4-5', 'week opus'])
+        self.assertEqual([l['label'] for l in v['limits']], ['week sonnet-4-5', 'week opus', 'week sonnet'])
         self.assertEqual(v['limits'][0]['pct'], 28.4)
         self.assertEqual(v['limits'][0]['share'], {'used': 14.0, 'allowance': 50.0})
         self.assertNotIn('share', v['limits'][1])

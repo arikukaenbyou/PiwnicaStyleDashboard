@@ -300,14 +300,14 @@ def _append_buckets(limits, buckets_list, kind_prefix, label_5h, label_week, sho
 
 
 def _scope_name(scope):
-    """The model name from a weekly_scoped limit's scope (a string or an object)."""
+    """The model name from a weekly_scoped limit's scope (a string or an object, also nested)."""
     if isinstance(scope, str):
         return scope.strip() or None
     if isinstance(scope, dict):
         for key in ('model', 'display_name', 'name', 'id', 'scope'):
-            v = scope.get(key)
-            if isinstance(v, str) and v.strip():
-                return v.strip()
+            v = _scope_name(scope.get(key))  # {'model': {'display_name': 'Sonnet'}} too
+            if v:
+                return v
     return None
 
 

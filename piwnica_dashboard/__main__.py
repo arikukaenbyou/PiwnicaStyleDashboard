@@ -337,6 +337,9 @@ def cmd_wise_one(args, cfg):
     w = wise_one.WiseOne(sec, log=lambda s: None)
     if args.cancel is not None:
         ok = w.cancel(args.cancel)
+        if w.error:
+            print(w.error, file=sys.stderr)
+            return 1
         print(f'#{args.cancel}: ' + ('start cancelled' if ok else 'nothing scheduled'))
         return 0 if ok else 1
     now = time.time()
@@ -359,6 +362,7 @@ def cmd_wise_one(args, cfg):
             v = w.st['triage'].get(str(c['id']))
             if args.triage and (not v or v.get('updated') != c.get('updated')):
                 v = dict(w.triager(c), updated=c.get('updated'), at=now)
+                w.reload_if_changed()  # the dashboard may have saved an answer during the triage
                 w.st['triage'][str(c['id'])] = v
                 w.save()
             verdict = (f'{v["model"]}{"" if v.get("ready", True) else ", not ready"}: {v.get("reason") or ""}'

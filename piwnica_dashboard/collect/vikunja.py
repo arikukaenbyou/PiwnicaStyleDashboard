@@ -128,11 +128,14 @@ class VikunjaCollector:
         if not tok:
             return {'due': [], 'candidates': [], 'error': 'no token'}
         now = self.clock()
-        due = self._get('/tasks', tok, filter=f'done = false && due_date < now+{max(1, self.due_days)}d',
+        # the server caps a page (50 by default): old clutter must not fill it, nor low priorities the other one
+        due = self._get('/tasks', tok, filter=f'done = false && due_date > now-{max(1, int(self.overdue_max_days) + 1)}d '
+                                              f'&& due_date < now+{max(1, self.due_days)}d',
                         per_page=100, sort_by='due_date', order_by='asc')
         index = repo_index(self.repos_dir, self.repos, self.skip_repos)
         found = []
-        for t in self._get('/tasks', tok, filter='done = false', s='Kto bierze', per_page=200) or ():
+        for t in self._get('/tasks', tok, filter='done = false', s='Kto bierze', per_page=200,
+                           sort_by='priority', order_by='desc') or ():
             who = taker(t.get('description'), index, self.host)
             if who:
                 found.append((t, who))

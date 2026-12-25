@@ -69,11 +69,13 @@ class TestVikunja(unittest.TestCase):
             if u.path.endswith('/comments'):
                 return [{'comment': 'biorę: sesja 9', 'created': 'x'}] if '/tasks/11/' in u.path else []
             if q.get('s') == 'Kto bierze':
+                self.assertEqual((q.get('sort_by'), q.get('order_by')), ('priority', 'desc'))
                 return [{'id': 10, 'title': 'low', 'priority': 0, 'description': desc, 'updated': 'u10'},
                         {'id': 11, 'title': 'taken', 'priority': 5, 'description': desc},
                         {'id': 12, 'title': 'high', 'priority': 3, 'description': desc, 'updated': 'u12'},
                         {'id': 13, 'title': 'elsewhere', 'priority': 9, 'description': 'Kto bierze: sesja w repo nowhere'}]
             self.assertIn('due_date < now+2d', q['filter'])
+            self.assertIn('due_date > now-31d', q['filter'])  # old clutter does not fill the capped page
             return [{'id': 1, 'title': 'pay', 'due_date': iso(NOW + 3600)}]
 
         tok = os.path.join(self.dir, 'v.token')

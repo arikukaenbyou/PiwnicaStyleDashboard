@@ -58,6 +58,8 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual(wo.limit_pct(limits, 'opus'), 93.0)
         self.assertEqual(wo.limit_pct(limits, 'sonnet'), 40.0)
         self.assertIsNone(wo.limit_pct([], 'sonnet'))
+        scoped = [{'label': 'week', 'pct': 40.0}, {'label': 'week sonnet-5-6', 'pct': 95.0}]  # as the claude panel names it
+        self.assertEqual((wo.limit_pct(scoped, 'sonnet'), wo.limit_pct(scoped, 'opus')), (95.0, 40.0))
 
     def test_start_command_and_brief(self):
         spec = wo.DEFAULT_MODELS['opus']
@@ -370,6 +372,49 @@ class TestWiseOne(unittest.TestCase):
         os.utime(self.path, (time.time() + 5, time.time() + 5))  # a coarse filesystem clock
         w.step()
         self.assertEqual(w.st['scheduled'], [])
+
+    def test_a_start_under_way_is_not_offered_again_when_the_cli_saves(self):
+        w = self.make()
+        jobs = []
+        w.spawn = jobs.append  # `t3 thread start` takes its time
+        w._schedule(cand(), 'sonnet', '', NOON, NOON)
+        w._schedule(cand(7), 'sonnet', '', NOON + 3600, NOON)
+        self.assertIsNone(w.step())
+        self.assertTrue(self.make().cancel(7))
+        os.utime(self.path, (time.time() + 5, time.time() + 5))
+        self.assertIsNone(w.step())  # no 'Start przerwany' for the one being started
+        self.assertEqual(len(jobs), 1)
+        jobs[0]()
+        self.assertEqual((w.st['scheduled'], self.launches), ([], [(943, 'claude-sonnet-5-6')]))
+
+    def test_a_file_that_appeared_later_is_read(self):
+        cli = self.make()  # `wise-one --triage` started before the dashboard ever saved
+        w = self.make()
+        w._schedule(cand(), 'sonnet', '', NOON + 3600, NOON)
+        w.save()
+        cli.reload_if_changed()
+        self.assertEqual([s['id'] for s in cli.st['scheduled']], [943])
+
+    def test_a_full_disk_is_an_error_not_an_exception_and_starts_nothing(self):
+        w = self.make()
+        w._schedule(cand(), 'sonnet', '', NOON, NOON)
+        w.path = '/dev/null/x/wise-one.json'
+        w.step()
+        self.assertEqual(self.launches, [])
+        self.assertIn('state: ', w.status()['error'])
+        w.path = self.path  # room again: it starts
+        w.step()
+        self.assertEqual(len(self.launches), 1)
+
+    def test_a_launcher_that_raises_is_reported(self):
+        w = self.make()
+
+        def broken(*_a):
+            raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
+        w.launcher = broken
+        w._schedule(cand(), 'sonnet', '', NOON, NOON)
+        w.step()
+        self.assertEqual((w.st['scheduled'], w.st['notes'][0]['head']), ([], 'Nie ruszyło'))
 
     def test_test_question(self):
         w = self.make()

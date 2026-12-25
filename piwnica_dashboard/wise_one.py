@@ -37,7 +37,6 @@ DEFAULT_MODELS = {
     'sonnet': {'provider': 'claudeAgent', 'model': 'claude-sonnet-5-6', 'effort': 'medium', 'label': 'Sonnet 5.6'},
     'opus': {'provider': 'claudeAgent', 'model': 'claude-opus-5-6', 'effort': 'high', 'label': 'Opus 5.6'},
 }
-LIMIT_LABELS = {'sonnet': ('week', 'week sonnet'), 'opus': ('week', 'week opus')}
 
 
 def state_path(env=os.environ):
@@ -126,9 +125,10 @@ def in_quiet(now, quiet):
 
 def limit_pct(limits, model):
     """Highest weekly use (%) that counts for the model among the Claude limits, None when unknown."""
-    names = LIMIT_LABELS.get(model, ('week',))
+    own = f'week {model}'  # the scoped week carries the version: 'week sonnet-5-6'
     pcts = [float(lim.get('pct') or 0) for lim in limits or ()
-            if (lim.get('group') or 'Claude') == 'Claude' and lim.get('label') in names]
+            if (lim.get('group') or 'Claude') == 'Claude'
+            and (lim.get('label') == 'week' or str(lim.get('label') or '').startswith(own))]
     return max(pcts) if pcts else None
 
 
@@ -223,6 +223,7 @@ class WiseOne:
         self.error = None
         self.seq = 0
         self.mtime = None
+        self.launching = set()  # ids being started right now by this process
         self.st = self._load()
 
     # -- state ---------------------------------------------------------------------------------
@@ -233,35 +234,44 @@ class WiseOne:
     def _load(self):
         st = self._blank()
         try:
+            self.mtime = os.path.getmtime(self.path)  # before reading: a write in between is seen next time
             with open(self.path, encoding='utf-8') as f:
                 doc = json.load(f)
-            self.mtime = os.path.getmtime(self.path)
             if isinstance(doc, dict):
                 st.update({k: v for k, v in doc.items() if k in st and isinstance(v, type(st[k]))})
         except (OSError, ValueError):
             pass
         for s in st['scheduled']:
-            if s.pop('starting', None):  # the dashboard stopped while starting it: it may or may not run
+            if s['id'] in self.launching:  # the CLI rewrote the file meanwhile: this start is still under way
+                s['starting'] = True
+                s.pop('ask', None)
+            elif s.pop('starting', None):  # the dashboard stopped while starting it: it may or may not run
                 s['ask'] = True
                 s.pop('go', None)
         return st
 
     def save(self):
+        """True when the state is on disk; a full disk is an error in status(), not an exception."""
         with self.lock:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = f'{self.path}.{os.getpid()}.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(self.st, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, self.path)
-            self.mtime = os.path.getmtime(self.path)
+            try:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                tmp = f'{self.path}.{os.getpid()}.tmp'
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump(self.st, f, ensure_ascii=False, indent=1)
+                os.replace(tmp, self.path)
+                self.mtime = os.path.getmtime(self.path)
+            except OSError as e:
+                self.error = f'state: {type(e).__name__}: {e}'[:160]
+                return False
+            return True
 
     def reload_if_changed(self):
-        """The CLI (`wise-one --cancel`) changed the file: take its version."""
+        """The other process (the CLI or the dashboard) changed the file: take its version."""
         try:
             m = os.path.getmtime(self.path)
         except OSError:
             return
-        if self.mtime is not None and m != self.mtime:
+        if m != self.mtime:
             with self.lock:
                 self.st = self._load()
 
@@ -618,12 +628,19 @@ class WiseOne:
             if not s.get('go') and ((pct is not None and pct >= gate) or now - s['at'] > late or s.get('ask')):
                 continue  # _launch_question asks first
             s['starting'] = True
-            self.save()
+            if not self.save():  # without the mark on disk a restart would start it twice: wait
+                s.pop('starting')
+                continue
+            self.launching.add(s['id'])
             spec = self.models[s['model']]
 
             def work(s=s, spec=spec):
-                r = self.launcher(s, spec, s.get('reason') or '')
+                try:
+                    r = self.launcher(s, spec, s.get('reason') or '')
+                except Exception as e:  # noqa: BLE001 -- reported like any failed start
+                    r = {'error': f'{type(e).__name__}: {e}'[:160]}
                 with self.lock:
+                    self.launching.discard(s['id'])
                     self.st['scheduled'] = [x for x in self.st['scheduled'] if x['id'] != s['id']]
                     t = self.clock()
                     if r.get('thread'):
