@@ -25,6 +25,7 @@ from . import __version__, health  # noqa: E402
 from . import config as config_mod  # noqa: E402
 from .anvil import AnvilWatch  # noqa: E402
 from .collector import Collector  # noqa: E402
+from .context import active_prop  # noqa: E402
 from .games import game_running  # noqa: E402
 from .scene import Scene, load_holdout  # noqa: E402
 
@@ -44,15 +45,7 @@ def monitors():
 
 
 def is_fullscreen_focused():
-    try:
-        act = subprocess.run(['xprop', '-root', '_NET_ACTIVE_WINDOW'], capture_output=True, text=True, timeout=1).stdout
-        wid = act.strip().split()[-1]
-        if not wid.startswith('0x') or int(wid, 16) == 0:
-            return False
-        st = subprocess.run(['xprop', '-id', wid, '_NET_WM_STATE'], capture_output=True, text=True, timeout=1).stdout
-        return '_NET_WM_STATE_FULLSCREEN' in st
-    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
-        return False
+    return '_NET_WM_STATE_FULLSCREEN' in active_prop('_NET_WM_STATE')
 
 
 class Board(Gtk.Window):
