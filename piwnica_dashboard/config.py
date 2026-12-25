@@ -23,6 +23,7 @@ DEFAULTS = {
                 'fingerprint': '', 'node': 'auto', 'ssh_user': 'root'},
     'afterlife': {'enabled': True, 'base_url': 'https://ariku.pl', 'token_file': '~/.config/piwnica-dashboard/luneta.token'},
     'forge': {'enabled': True, 'comfyui': 'http://127.0.0.1:8188'},
+    'anvil': {'enabled': True, 'sound': False, 'volume': 0.5, 'quiet_hours': [22, 8], 'interval': 60},
     'updates': {'enabled': True, 'show_ok': False, 'focus': 'security', 'interval': 300, 'status_enabled': True,
                 'status_token_file': '~/.config/piwnica-dashboard/updater-status.token'},
     'claude': {'enabled': True, 'credentials': '~/.claude/.credentials.json', 'interval': 60,
@@ -255,6 +256,18 @@ holdout_hide = []
 under_panels = false
 # [x, y, width] of the speech bubble ([wise_one]) in the character's window, or "auto" (top, centred).
 bubble = "auto"
+
+[anvil]
+# A hammer strike with sparks on the dashboard monitor when a task gets closed in Vikunja (by anyone;
+# no title is shown). Uses vikunja_url and token_file from [wise_one] below -- off while vikunja_url is
+# empty, Wise One herself may stay off. Several closed at once make one strike.
+enabled = true
+# A synthesised clang through paplay / pw-play; volume 0..1, silent in quiet_hours ([] = never silent).
+sound = false
+volume = 0.5
+quiet_hours = [22, 8]
+# Seconds between looks (30 at least).
+interval = 60
 
 [wise_one]
 # The character asks in a speech bubble (only the bubble takes clicks): T3 Code threads that wait for

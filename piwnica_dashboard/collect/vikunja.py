@@ -9,6 +9,7 @@ host, for the owner, or already taken ("biorę:" without a later "oddaję:") is 
 import html
 import os
 import re
+import threading
 import time
 import urllib.parse
 
@@ -18,6 +19,7 @@ from .poll import Poller, get_json
 TAKER = re.compile(r'Kto bierze\s*:?\s*(.{0,240})', re.S | re.I)
 REPO = re.compile(r'sesja\s+w\s+repo\s+([\w.+-]+)(?:\s*\(([^)]*)\))?', re.I)
 MAX_BACKOFF = 3600
+CLOSED_GAP = 600  # s without a successful look after which what was closed meanwhile is old news
 
 
 def read_token(path):
@@ -153,6 +155,43 @@ class VikunjaCollector:
         if p.value is None:
             return {'due': [], 'candidates': [], 'error': p.error or 'connecting…'}
         return dict(p.value, error=p.value.get('error') or p.error)
+
+
+class ClosedTasks:
+    """Was a task closed since the last look? Any task, by anyone; only its done_at is kept, never
+    the title. The first read and the one after a long gap (network down, suspend) only set the mark."""
+
+    def __init__(self, base_url, token_file, interval=60, background=True, fetch=get_json, clock=time.time):
+        self.base, self.token_file = (base_url or '').rstrip('/'), token_file
+        self.interval, self.fetch, self.clock = interval, fetch, clock
+        self.mark, self.ok_at = None, None  # newest done_at seen, time of the last successful read
+        self.hit = threading.Event()
+        self.poller = Poller(self._fetch, interval, background=background, clock=clock)
+
+    def _fetch(self):
+        tok = read_token(self.token_file)
+        if not tok:
+            raise OSError('no token')
+        q = urllib.parse.urlencode({'filter': 'done = true', 'sort_by': 'done_at', 'order_by': 'desc', 'per_page': 1})
+        tasks = self.fetch(f'{self.base}/api/v1/tasks?{q}', headers={'Authorization': f'Bearer {tok}'}, timeout=10)
+        newest = max((iso(t.get('done_at') or '') or 0 for t in tasks or ()), default=0)
+        now = self.clock()
+        if self.mark is not None and now - self.ok_at <= max(3 * self.interval, CLOSED_GAP) and newest > self.mark:
+            self.hit.set()
+        self.mark, self.ok_at = max(newest, self.mark or 0), now
+
+    @property
+    def error(self):
+        return self.poller.error
+
+    def closed(self):
+        """True once for everything closed since the last True; never blocks."""
+        p = self.poller.poll()
+        p.interval = min(self.interval * 2 ** min(p.fails, 4), MAX_BACKOFF) if p.fails else self.interval
+        if not self.hit.is_set():
+            return False
+        self.hit.clear()
+        return True
 
 
 def _hostname():

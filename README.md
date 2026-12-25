@@ -91,6 +91,10 @@ and **keeps off the character on your wallpaper** (holdout mask).
   Updates are installed only in the ariku.pl panel (SYSTEM → Updater). `piwnica-dashboard updater` (and
   `scripts/update-homelab.py`, kept for old habits) prints the status; the script no longer runs its own
   plan/apply over SSH -- two apt runners on the same hosts could not see each other's runs.
+- **Anvil** — a hammer strike with sparks when a task is closed in Vikunja, whoever closed it; no title on screen.
+  On once `[wise_one] vikunja_url` and its token are set (read-only, one request a minute); the sound is off by
+  default (`[anvil] sound = true`, needs `paplay` or `pw-play`) and silent from 22 to 8. Nothing is drawn or
+  computed between strikes, and what was closed while the dashboard or the network was down is not replayed.
 - **What now panel** (with a Luneta device token) — the companion's next step, the next fixed item, the Chaos
   Meter, the day bar with its reserve (the bar stops at 100 %, the number does not) and the Majster level.
 - **AI limits panel** — every AI plan limit in one place, with live reset countdowns: Claude Code's 5-hour
@@ -339,6 +343,9 @@ kliknięcia i omija postać na tapecie (maska holdout).
   i odsiewa te, które krawędź okna by ucięła (powtórz po zmianie modelu, `rect` albo `zoom`).
   Szeroką część modelu (np. ogon) można schować za panelami: `holdout_hide` pomija ją w masce układu,
   a `under_panels = true` wycina panele z okna postaci.
+- **Kowadło (`[anvil]`):** uderzenie młota z iskrami, gdy w Vikunji zamkniesz zadanie (ty albo agent). Bez tytułu
+  na ekranie. Działa po ustawieniu `vikunja_url` i tokenu w `[wise_one]`. Dźwięk jest domyślnie wyłączony
+  (`sound = true`, głośność `volume`, cisza 22–8).
 - **Wise One pyta (`[wise_one]`):** postać zadaje pytania w dymku nad głową. Kliknięcia łapie tylko dymek.
   Pyta o wątki T3 Code czekające na Ciebie (pytanie, zgoda, plan, błąd, nieobejrzany koniec), o terminy z Vikunji
   i o to, które zadanie dać agentowi, kiedy i jakim modelem: Sonnet 5.5, a Opus 5.5 przy trudnym (ocena krótkim

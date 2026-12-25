@@ -23,6 +23,7 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from . import __version__, health  # noqa: E402
 from . import config as config_mod  # noqa: E402
+from .anvil import AnvilWatch  # noqa: E402
 from .collector import Collector  # noqa: E402
 from .games import game_running  # noqa: E402
 from .scene import Scene, load_holdout  # noqa: E402
@@ -136,6 +137,9 @@ class App:
                     self.mascot.set_cutouts(b.scene.dash.rects.values())
         self.paused = False
         self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits, lambda: self.paused)
+        watch = AnvilWatch.from_config(cfg, self.strike, log=lambda s: print(s, flush=True))
+        if watch is not None:
+            GLib.timeout_add_seconds(2, watch.tick)
         self.dashboard_in_games = bool(disp.get('dashboard_in_games', True))
         self.mascot_in_games = bool((cfg.get('mascot') or {}).get('in_games', False))
         fps = max(5, min(60, int(disp.get('fps', 30))))
@@ -158,6 +162,10 @@ class App:
         for b in self.live():
             b.invalidate(b.scene.tick())
         return True
+
+    def strike(self):
+        """The anvil on the dashboard monitor; False when it is not on screen right now."""
+        return any([b.scene.strike() for b in self.live() if b.scene.dash is not None])
 
     def dash_tick(self):
         for b in self.live():
