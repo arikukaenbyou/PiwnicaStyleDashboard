@@ -220,6 +220,12 @@ class TestLunetaPanel(unittest.TestCase):
         self.assertLessEqual(nodes_y + desc * nodes_size + 2, footer_y - cap * footer_size)  # above the footer
 
 
+class TestLimitsPanelHeight(unittest.TestCase):
+    def test_a_middle_height_before_the_lowest(self):
+        rects = layout(np.zeros((1080, 1920), bool), ('pacman', 'updates', 'proxmox', 'claude', 'nfs', 'luneta'))
+        self.assertEqual(rects['claude'][3], 185)  # 300 does not fit there, 110 would hide most rows
+
+
 class TestNowPanel(unittest.TestCase):
     def draw(self, now, h=200):
         """(texts, rows) the "co teraz" panel puts down for this /api/companion/now."""
