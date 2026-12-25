@@ -29,8 +29,7 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 Adres ariku.pl to `[afterlife] base_url`, Vikunji `[wise_one] vikunja_url` (puste = wyłączone), Forgejo
 `[builds] forgejo_url`. Odpowiedź z kodem 400 lub wyższym to błąd `HTTP <kod> <message|error>`. Inwentarz, status
 updatera i limity AI po nieudanym odświeżeniu zostawiają ostatni dobry wynik; reszta jak w swojej sekcji.
-Uwaga: „wiek” danych liczy się od ostatniej próby, także nieudanej, więc przy trwającej awarii o błędzie mówi
-tylko komunikat, nie wiek.
+„Wiek” danych liczy się od ostatniego udanego pobrania. Przy trwającej awarii rośnie, a obok widać komunikat błędu.
 
 ## ariku.pl: inwentarz (`/api/infra/inventory`)
 

@@ -102,6 +102,22 @@ class TestCollector(unittest.TestCase):
             self.assertEqual(set(out), {'error'})
             self.assertIn(type(exc).__name__, out['error'])
 
+    def test_status_gets_stale_while_the_server_keeps_failing(self):
+        self.write_token()
+        answers = [RUNNING]
+
+        def fetch(url, h, **kw):
+            if answers:
+                return answers.pop()
+            raise OSError('HTTP 503')
+        c = self.collector(fetch)
+        self.assertFalse(c.sample()['stale'])
+        for _ in range(4):
+            self.now[0] += 300
+            v = c.sample()
+        self.assertEqual((v['age'], v['stale']), (1200, True))
+        self.assertIn('503', v['error'])
+
     def test_failed_refresh_keeps_last_status_with_the_error(self):
         self.write_token()
         answers = [RUNNING, OSError('HTTP 503 Lemuria niedostępna')]
