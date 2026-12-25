@@ -6,6 +6,7 @@ the GTK main loop, in the user's runtime directory (tmpfs, never on disk).
 A file that stops changing while its pid is alive means a hung main loop; a missing file or a
 dead pid means the dashboard is not running. Panel sources report their trouble in an `error`
 field ("no token", a request error); "connecting…" is the normal first moments, not a problem.
+Neither is HTTP 429 while the numbers on screen are fresh: the source only refreshes less often.
 
 Schema 1 (fields are only added, never renamed):
     {"schema": 1, "pid": 1234, "version": "0.1.0", "started": <unix s>, "at": <unix s>,
@@ -23,6 +24,7 @@ SCHEMA = 1
 INTERVAL = 10  # seconds between writes; a watcher treats ~4 missed writes as a hang
 FILE = 'health.json'
 TRANSIENT = ('connecting…',)
+RATE_LIMIT_GRACE = 1800  # seconds: twice the slowest pace of the usage panel (collect/claude.py MAX_BACKOFF)
 
 
 def default_path(env=os.environ):
@@ -30,13 +32,21 @@ def default_path(env=os.environ):
     return os.path.join(base, 'piwnica-dashboard', FILE)
 
 
+def trouble(v):
+    """The source's error without the part that passes by itself; '' when nothing is left."""
+    err = v.get('error')
+    if not err or err in TRANSIENT:
+        return ''
+    age = v.get('age')
+    if isinstance(age, (int, float)) and age <= RATE_LIMIT_GRACE:
+        err = ' · '.join(part for part in str(err).split(' · ') if not part.startswith('HTTP 429'))
+    return str(err)[:160]
+
+
 def alerts(data):
     """[{'source', 'error'}] of the panel sources that report trouble, sorted by name."""
-    out = []
-    for name, v in sorted((data or {}).items()):
-        if isinstance(v, dict) and v.get('error') and v['error'] not in TRANSIENT:
-            out.append({'source': name, 'error': str(v['error'])[:160]})
-    return out
+    found = ((name, trouble(v)) for name, v in sorted((data or {}).items()) if isinstance(v, dict))
+    return [{'source': name, 'error': err} for name, err in found if err]
 
 
 def mascot_state(m):

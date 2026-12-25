@@ -17,6 +17,15 @@ class TestHealth(unittest.TestCase):
                                                {'source': 'proxmox', 'error': 'no token'}])
         self.assertEqual(health.alerts(None), [])
 
+    def test_rate_limit_with_fresh_numbers_is_not_trouble(self):
+        def claude(error, age):
+            return health.alerts({'claude': {'error': error, 'age': age, 'limits': []}})
+        limited = "HTTP 429 {'type': 'rate_limit_error'}"
+        self.assertEqual(claude(limited, 300.0), [])
+        self.assertEqual(claude(limited, health.RATE_LIMIT_GRACE + 1), [{'source': 'claude', 'error': limited}])
+        self.assertEqual(claude(limited, None), [{'source': 'claude', 'error': limited}])  # no numbers at all
+        self.assertEqual(claude(f'{limited} · 228: HTTP Error 401', 300.0), [{'source': 'claude', 'error': '228: HTTP Error 401'}])
+
     def test_mascot_states(self):
         self.assertEqual(health.mascot_state(None), 'off')
         m = SimpleNamespace(ready=False, paused=False, error=None)
