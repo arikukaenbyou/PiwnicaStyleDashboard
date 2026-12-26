@@ -332,6 +332,12 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   away she answers from what is on this machine and from the last memory it gave. Exchanges from before the
   link was set are not sent. The route and its fields are in [docs/CONTRACT.md](docs/CONTRACT.md); `talk
   --memory` tries the link out and says what came.
+- **From your phone (optional):** `phone_listen` with this computer's address on the home network lets the owner's
+  Companion app talk to the same character: the same persona, memory and Claude login, and the model of your choice.
+  `piwnica-dashboard phone` makes the token and shows it as a QR code (`qrencode`). Without the token nobody gets an
+  answer, and only private addresses are served. It is plain HTTP, meant for the home network and a VPN into it: do
+  not forward the port. What she proposes there is done by the phone after a tap, nothing is done here. The route is
+  in [docs/CONTRACT.md](docs/CONTRACT.md).
 - **What it costs:** one call per sentence on `talk_model` (Sonnet 5.6, effort low). Once the week's Claude limit
   for it reaches `limit_gate`%, the lighter `talk_fallback` (Haiku 5.5) answers; `talk_daily` caps the answers a day.
 
@@ -340,6 +346,7 @@ piwnica-dashboard talk                   # the box to write in
 piwnica-dashboard talk co mam dziś?      # the words, straight to the running character
 piwnica-dashboard talk przypomnij mi o 18:30 o praniu   # she proposes, you click
 piwnica-dashboard talk --here co tam?    # her answer in this terminal (the dashboard may be off)
+piwnica-dashboard phone                  # let your phone talk to her: a QR code (--new locks the old phone out)
 piwnica-dashboard talk --memory          # what she keeps and how the memory link is; --forget N drops thing N
 ```
 

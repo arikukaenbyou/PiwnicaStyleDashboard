@@ -5,6 +5,7 @@ Zmieniasz trasę albo pole z tego pliku, to najpierw sprawdź, co tu o nim napis
 
 Piwnica tylko czyta: zapytania HTTP z listy to `GET` i nic nie jest po drugiej stronie zmieniane. Jedyny
 wyjątek to łącze pamięci Wise One (`POST`, domyślnie wyłączone, sekcja niżej).
+W jednym miejscu pytają Piwnicę inni: telefon właściciela, sekcja „Telefon: rozmowa z Wise One”.
 Pola spoza tabel są ignorowane, więc dodanie nowego niczego nie psuje. Przykłady w tym pliku mają wymyślone
 dane i są uruchamiane w `tests/test_contract.py` przez te same funkcje, które czytają prawdziwe odpowiedzi.
 Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kodem.
@@ -223,7 +224,7 @@ Tylko przez https (zwykłe http wyłącznie do tego samego komputera).
 
 | Pole | Typ | Znaczenie |
 |---|---|---|
-| `turns[]` | `{at, you, she}`, `at` ISO 8601 UTC | wymiany z pulpitu po ostatniej wysłanej, najwyżej 20 w zapytaniu; `you` do 1000 znaków, `she` do 1200. Ta sama wymiana (to samo `at`) może przyjść drugi raz i serwer ma ją pominąć |
+| `turns[]` | `{at, you, she}`, `at` ISO 8601 UTC | wymiany z pulpitu (i z telefonu, gdy rozmawiał z tym komputerem) po ostatniej wysłanej, najwyżej 20 w zapytaniu; `you` do 1000 znaków, `she` do 1200. Ta sama wymiana (to samo `at`) może przyjść drugi raz i serwer ma ją pominąć |
 | `notes[]` | `{at, text}` | pełna lista tego, co właściciel kazał jej zapamiętać na pulpicie (do 60 pozycji po 200 znaków); zastępuje poprzednią listę z pulpitu |
 
 Wymiany sprzed włączenia łącza nie są wysyłane. Gdy serwer nie odpowiada, rozmowa działa dalej na lokalnej
@@ -258,6 +259,62 @@ kolei, nigdy dwa zapytania naraz, więc starsza lista `notes` nie przyjdzie po n
   "notes": [{"at": "2026-01-05T09:00:00.000Z", "text": "Przykładowa notatka"}]
 }
 ```
+
+## Telefon: rozmowa z Wise One
+
+Kod: `piwnica_dashboard/phone.py`. Tu serwerem jest Piwnica, a pyta aplikacja Companion właściciela. Działa dopiero
+po wpisaniu `[wise_one] phone_listen` (adres tego komputera w sieci domowej, port domyślnie 8791).
+
+Tylko dla właściciela: po drugiej stronie jest `claude -p` na jego logowaniu. Każde zapytanie niesie
+`Authorization: Bearer <token>` z pliku `[wise_one] phone_token_file` i przychodzi z adresu prywatnego (dom albo VPN).
+Token i kod QR `companion://wise-one?url=…&token=…` robi `piwnica-dashboard phone`, a `--new` unieważnia poprzedni.
+To zwykłe HTTP: portu nie przekierowuje się do internetu.
+
+`GET /wise-one/status`: czy dom odpowiada i jakie modele można wybrać.
+
+<!-- przyklad: phone-status -->
+```json
+{
+  "ok": true, "name": "Wise One", "model": "claude-sonnet-5-6",
+  "models": [
+    {"id": "claude-sonnet-5-6", "label": "Sonnet 5.6"}, {"id": "claude-opus-5-6", "label": "Opus 5.6"},
+    {"id": "claude-haiku-5-5", "label": "Haiku 5.5"}, {"id": "claude-fable-5-2", "label": "Fable 5.2"}
+  ]
+}
+```
+
+`POST /wise-one/talk`, treść do 128 KiB. Odpowiedź trwa zwykle kilka sekund, najdłużej `[wise_one] talk_timeout` (90 s).
+
+| Pole | Typ | Znaczenie |
+|---|---|---|
+| `said` | tekst, do 1000 znaków | co powiedział właściciel; wymagane |
+| `rules` | tekst, do 12 000 znaków | ściąga aplikacji: jak działa i jak zapisywać jej akcje; trafia do promptu systemowego |
+| `context` | tekst, do 16 000 znaków | co pokazuje telefon; trafia do wiadomości jako dane. Bez modułu „Życie”: pilnuje tego aplikacja |
+| `model` | tekst | jeden z `models[].id`; puste = `model` ze statusu |
+
+Dłuższy tekst jest przycinany. Historii rozmowy telefon nie wysyła: Wise One ma ją w swoim dzienniku, wspólnym
+z pulpitem.
+
+<!-- przyklad: phone-talk -->
+```json
+{"said": "Dodaj mi na jutro pranie.", "rules": "add_quest: pole line", "context": "Czas: 2026-01-05 12:00", "model": "claude-sonnet-5-6"}
+```
+
+<!-- przyklad: phone-answer -->
+```json
+{
+  "ok": true, "text": "Proponuję jutro o 18.", "mood": "happy",
+  "actions": [{"kind": "add_quest", "line": "jutro o 18 pranie 15m #dom"}],
+  "note": null, "model": "claude-sonnet-5-6", "ms": 2400
+}
+```
+
+`actions[]` to propozycje modelu, najwyżej 8. Sprawdza je i wykonuje aplikacja, każdą po dotknięciu. `note` mówi, co
+odpowiedź zmieniła w trwałej pamięci. `model` bywa inny niż wybrany, gdy tygodniowy limit jest bliski (`limit_gate`).
+
+Błąd to `{"ok": false, "error": "<słowo>", "message": "<zdanie po polsku>"}`: 400 `bad_request` albo `unknown_model`,
+401 `bad_token`, 403 `not_home`, 404 `not_found`, 411 i 413 za duże zapytanie albo bez długości, 429 `busy` (jedno
+pytanie naraz), 503 `no_answer` (Claude nie odpowiedział), 500 `internal`.
 
 ## Vikunja
 

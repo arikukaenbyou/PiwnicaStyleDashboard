@@ -54,6 +54,8 @@ DEFAULTS = {
                  'voice': False, 'voice_url': '', 'voice_command': [], 'voice_model': 'tts', 'voice_name': '',
                  'voice_volume': 0.8, 'voice_rate': 24000,
                  'voice_asks': True, 'voice_player': [], 'voice_idle_min': 10,
+                 'phone_listen': '', 'phone_token_file': '~/.config/piwnica-dashboard/phone.token', 'phone_model': '',
+                 'phone_models': [],
                  'link_url': '', 'link_token_file': '~/.config/piwnica-dashboard/luneta.token', 'link_timeout': 4},
 }
 
@@ -381,6 +383,15 @@ voice_asks = true
 # [] = paplay here.
 # voice_player = ["ssh", "-o", "ConnectTimeout=3", "speaker", "aplay -q -t raw -f S16_LE -c 1 -r {rate}"]
 voice_player = []
+# Talking to her from your phone (the Companion app): this computer's address on the home network, "address" or
+# "address:port" (8791), where she answers with the same persona, memory and Claude login. Only private addresses
+# get in and only with the token in phone_token_file: `piwnica-dashboard phone` makes one and shows it as a QR code.
+# Plain HTTP, for the home network and a VPN into it: do not forward the port to the internet. "" = off.
+phone_listen = ""
+phone_token_file = "~/.config/piwnica-dashboard/phone.token"
+# The model for the phone ("" = talk_model) and those the app may choose from ([] = Sonnet, Opus, Haiku, Fable).
+phone_model = ""
+phone_models = []
 # One memory for the desktop and for where else she talks to you: the address of a server that keeps it
 # (the one in [afterlife] base_url; the route and the fields are in docs/CONTRACT.md) and the file with your device
 # token for it. Before an answer she asks it for what it knows about the two of you (lessons, summaries, the last
