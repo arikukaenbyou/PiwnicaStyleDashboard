@@ -62,10 +62,11 @@ window.bubble = (() => {
   const B = Object.assign({ x: null, y: 8, w: 560 }, C.bubble || {});
   let cur = null;
   el.addEventListener('animationend', () => report());  // the pop-in scales it: measure it again at full size
-  // a long answer scrolls with the wheel; done by hand: this window gets the wheel but WebKit does not scroll with it
+  // a long answer scrolls with the wheel; done by hand: this window gets the wheel but WebKit does not scroll with it.
+  // One notch moves less than what is in sight, so no line is skipped: the footer shows three lines only
   for (const part of el.querySelectorAll('.text, .note')) {
     part.addEventListener('wheel', (e) => {
-      e.currentTarget.scrollTop += Math.sign(e.deltaY) * 60;
+      e.currentTarget.scrollTop += Math.sign(e.deltaY) * Math.min(60, Math.round(e.currentTarget.clientHeight * 0.6));
       e.preventDefault();
     }, { passive: false });
   }

@@ -45,6 +45,20 @@ class Server:
         return [c['body'] for c in self.calls if c['method'] == 'POST']
 
 
+@contextlib.contextmanager
+def full_disk(link):
+    """No room for the link's state file, whoever writes it; every other file is written as usual."""
+    write = talk._write
+
+    def full(path, text):
+        if path == link.path:
+            raise OSError(28, 'No space left on device')
+        write(path, text)
+
+    with mock.patch.object(talk, '_write', full):
+        yield
+
+
 class Tmp(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix='piwnica-link-')
@@ -410,9 +424,10 @@ class TestPush(Tmp):
         self.assertEqual([t['you'] for t in self.server.sent()[0]['turns']], ['dobre', 'też dobre'])
         self.assertEqual((link.push(m), len(self.server.calls)), (0, 1))
 
-    def test_two_sendings_at_once_go_one_after_the_other(self):
-        m, link = self.memory(), self.link()
-        link.begin(m)
+    def overlapping(self, one, other):
+        """Two sendings at once, the second started while the first one's POST is on its way."""
+        m = self.memory()
+        one.begin(m)
         m.add('pierwsze', 'Raz.', 'happy', NOON + 1)
         m.learn(['stara notatka'], at=NOON + 1)
         self.now += 5
@@ -428,13 +443,13 @@ class TestPush(Tmp):
             finally:
                 flying[0] -= 1
 
-        link.fetch = slow
-        first = threading.Thread(target=link.push, args=(m,))
+        one.fetch = other.fetch = slow
+        first = threading.Thread(target=one.push, args=(m,))
         first.start()
         self.assertTrue(inside.wait(10))  # the first POST is on its way
         m.learn(['nowa notatka'], forget=[1], at=NOON + 2)  # she is told something else meanwhile
         m.add('drugie', 'Dwa.', 'happy', NOON + 3)
-        second = threading.Thread(target=link.push, args=(m,))
+        second = threading.Thread(target=other.push, args=(m,))
         second.start()
         second.join(0.3)
         self.assertTrue(second.is_alive())  # it waits for the first
@@ -446,7 +461,14 @@ class TestPush(Tmp):
         self.assertEqual([[t['you'] for t in b['turns']] for b in sent], [['pierwsze'], ['drugie']])
         # the server is left with the newest list of remembered things, not with the one that was slower
         self.assertEqual([[n['text'] for n in b['notes']] for b in sent], [['stara notatka'], ['nowa notatka']])
-        self.assertEqual((link.push(m), len(self.server.sent())), (0, 2))
+        self.assertEqual((one.push(m), other.push(m), len(self.server.sent())), (0, 0, 2))
+
+    def test_two_sendings_at_once_go_one_after_the_other(self):
+        link = self.link()
+        self.overlapping(link, link)  # two answers of the dashboard close to each other
+
+    def test_two_processes_sending_at_once_go_one_after_the_other(self):
+        self.overlapping(self.link(), self.link())  # the dashboard and `talk --here`: nothing in common but the files
 
     def test_asking_does_not_undo_what_another_process_sent(self):
         m, dashboard = self.memory(), self.link()
@@ -466,26 +488,89 @@ class TestPush(Tmp):
         link.begin(m)
         m.add('pytanie', 'Tak.', 'happy', NOON + 1)
         self.now += 5
-        write = talk._write
-
-        def full(path, text):
-            if path == link.path:
-                raise OSError(28, 'No space left on device')
-            write(path, text)
-
-        with mock.patch.object(talk, '_write', full):
+        with full_disk(link):
             self.assertEqual(link.push(m), 1)
             self.assertEqual((link.push(m), len(self.server.sent())), (0, 1))  # this run still knows
             self.assertIn('cannot write', link.status()['error'])
             self.now += ml.FRESH + 1
             link.pull()
         self.assertEqual(len([s for s in self.logs if 'cannot write' in s]), 1)  # said once
+        self.link().pull(fresh=0)  # another process asks meanwhile: it writes the memory it got, nothing of what was sent
+        self.assertEqual((link.push(m), len(self.server.sent())), (0, 1))  # ... so what this one knows still holds
         m.add('następne', 'Tak.', 'happy', NOON + 50)
         self.now += 50
         self.assertEqual(link.push(m), 1)  # the disk is back: what was owed is written with the rest
         self.assertEqual([t['you'] for t in self.server.sent()[-1]['turns']], ['następne'])
         self.assertIsNone(link.status()['error'])
         self.assertEqual((self.link().push(m), self.link().status()['recent']), (0, 1))  # another process reads it there
+
+    def test_what_could_not_be_written_gives_way_to_what_another_process_wrote_since(self):
+        m, dashboard = self.memory(), self.link()
+        dashboard.begin(m)
+        m.add('pierwsze', 'Raz.', 'happy', NOON + 1)
+        self.now += 5
+        with full_disk(dashboard):
+            self.assertEqual(dashboard.push(m), 1)  # sent; how far she got is known to this process alone
+        m.add('drugie', 'Dwa.', 'happy', NOON + 6)
+        self.now += 5
+        # `talk --here` goes by the file: 'pierwsze' once more (the server takes an exchange twice) and 'drugie'
+        self.assertEqual(self.link().push(m), 2)
+        # the file moved on past what the dashboard had kept for itself: nothing goes a third time
+        self.assertEqual((dashboard.push(m), len(self.server.sent())), (0, 2))
+        self.assertEqual(dashboard.status()['sent_until'], NOON + 6)
+        self.now += ml.FRESH + 1
+        dashboard.pull()  # and its next write does not put the file back
+        with open(dashboard.path, encoding='utf-8') as f:
+            st = json.load(f)
+        self.assertEqual((st['sent_until'], st['sent_mark'], st['pulled_at']), (NOON + 6, ml.mark(m.all()[-1]), self.now))
+
+    def test_where_the_link_starts_is_what_the_file_took_first(self):
+        m = self.memory()
+        m.add('dawne', 'Tak.', 'happy', NOON - 100)
+        dashboard = self.link()
+        with full_disk(dashboard):
+            dashboard.begin(m)  # the first link ever, and where it starts is known to this process alone
+        self.assertEqual(dashboard.status()['sent_until'], NOON - 100)
+        m.add('nowsze', 'Tak.', 'happy', NOON - 50)
+        terminal = self.link()  # `talk --here` finds no file: for it the link starts now, and that is written
+        terminal.begin(m)
+        self.assertEqual(dashboard.status()['sent_until'], NOON - 50)  # one start for both, the one in the file
+        m.add('pytanie', 'Tak.', 'happy', NOON + 1)
+        self.now += 5
+        self.assertEqual(dashboard.push(m), 1)
+        self.assertEqual([t['you'] for t in self.server.sent()[-1]['turns']], ['pytanie'])
+        self.assertEqual((terminal.push(m), len(self.server.sent())), (0, 1))
+
+    def lost_under_a_running_dashboard(self, lose):
+        m, link = self.memory(), self.link()
+        link.begin(m)
+        m.learn(['pije herbatę'], at=NOON)
+        m.add('pierwsze', 'Raz.', 'happy', NOON + 1)
+        self.now += 5
+        self.assertEqual(link.push(m), 1)
+        lose(link.path)
+        self.now += ml.FRESH + 1
+        self.assertEqual(link.pull()['lessons'], ['Mów krótko.', 'W piątki nie pracuje.'])  # asked, and written down
+        m.add('drugie', 'Dwa.', 'happy', NOON + 50)
+        self.now += 5
+        self.assertEqual(link.push(m), 1)  # not a first link: 'drugie' was not "said before it"
+        self.assertEqual([[t['you'] for t in b['turns']] for b in self.server.sent()], [['pierwsze'], ['drugie']])
+        with open(link.path, encoding='utf-8') as f:
+            st = json.load(f)
+        self.assertEqual((st['sent_until'], st['sent_mark'], st['pulled_at'], len(st['doc']['lessons'])),
+                         (NOON + 50, ml.mark(m.all()[-1]), NOON + 5 + ml.FRESH + 1, 2))
+        # the file is whole again: another process finds nothing left to send, not even her remembered things
+        self.assertEqual((self.link().push(m), len(self.server.sent())), (0, 2))
+
+    def test_a_state_file_removed_under_a_running_dashboard_is_written_again_whole(self):
+        self.lost_under_a_running_dashboard(os.remove)
+
+    def test_a_state_file_broken_under_a_running_dashboard_is_written_again_whole(self):
+        def scribble(path):
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('{"doc": ')
+
+        self.lost_under_a_running_dashboard(scribble)
 
     def test_what_another_process_sent_is_not_sent_again(self):
         m, dashboard = self.memory(), self.link()

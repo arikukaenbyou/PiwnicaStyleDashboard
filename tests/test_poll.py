@@ -1,5 +1,6 @@
 """collect/poll.py's HTTP: get_json and send_json against a server on this machine's loopback, the only
 network these tests touch."""
+import http.client
 import http.server
 import json
 import threading
@@ -10,8 +11,10 @@ from piwnica_dashboard.collect import poll
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    """Answers a path with what the test put into the server's `routes`: (status, body, {'pause', 'location'}).
-    A body given as a list goes out piece by piece, `pause` seconds apart."""
+    """Answers a path with what the test put into the server's `routes`: (status, body, {'pause', 'location',
+    'length', 'chunked'}). A body given as a list goes out piece by piece, `pause` seconds apart. `length`
+    is the Content-Length to claim instead of the true one; `chunked` sends the body as it is under
+    Transfer-Encoding: chunked (the test writes the chunks, or breaks them off)."""
 
     def log_message(self, *args):  # nothing on the test's stderr
         pass
@@ -23,7 +26,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         status, body, more = self.server.routes.get(self.path, (404, b'', {}))
         parts = body if isinstance(body, list) else [body]
         self.send_response(status)
-        self.send_header('Content-Length', str(sum(map(len, parts))))
+        if more.get('chunked'):
+            self.send_header('Transfer-Encoding', 'chunked')
+        else:
+            self.send_header('Content-Length', str(more.get('length', sum(map(len, parts)))))
         self.send_header('Connection', 'close')
         if more.get('location'):
             self.send_header('Location', more['location'])
@@ -131,6 +137,33 @@ class TestSendJson(unittest.TestCase):
         self.assertEqual(self.trouble(url, timeout=5, total=0.3), 'the answer took longer than 0.3 s')
         self.assertLess(time.monotonic() - started, 2.5)  # long before its end
         self.assertEqual(poll.send_json(self.route('/slowish', body=parts, pause=0.005), timeout=5, total=5)['x'], 'a' * 200)
+
+    def test_a_body_that_stops_is_given_up_when_the_time_is_out_not_when_it_moves_again(self):
+        url = self.route('/stall', body=[b'{"x": "', b'a"}'], pause=2)
+        started = time.monotonic()
+        self.assertEqual(self.trouble(url, timeout=5, total=0.4), 'the answer took longer than 0.4 s')
+        self.assertLess(time.monotonic() - started, 1.5)  # not after the two seconds the next piece took
+        # the limit of a single read is still its own trouble, when that one comes first
+        started = time.monotonic()
+        self.assertEqual(self.trouble(url, timeout=0.3, total=5, max_bytes=1000), 'timed out')
+        self.assertLess(time.monotonic() - started, 1.5)
+        # ... and a status that is no 2xx is told as it is, however its page stalls
+        started = time.monotonic()
+        self.assertEqual(self.trouble(self.route('/stall-no', 403, [b'<html>', b'</html>'], pause=2), timeout=5, total=0.4),
+                         'HTTP 403')
+        self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_a_refusal_whose_page_breaks_off_is_still_that_refusal(self):
+        for name, more in (('chunk', {'chunked': True}), ('length', {'length': 500})):
+            body = b'5\r\nhel' if name == 'chunk' else b'{"message": "not the ow'
+            with self.subTest(broken=name):
+                url = self.route(f'/cut-{name}', 403, body, **more)
+                self.assertEqual(self.trouble(url), 'HTTP 403')
+                self.assertEqual(self.trouble(url, method='POST', body={'a': 1}, max_bytes=1000, total=5), 'HTTP 403')
+        # with a 2xx it is the answer itself that broke: an error of its own kind
+        for kw in ({}, {'max_bytes': 1000, 'total': 5}):
+            with self.subTest(kw=kw), self.assertRaises((OSError, ValueError, http.client.HTTPException)):
+                poll.send_json(self.route('/cut-ok', 200, b'5\r\n{"a":', chunked=True), **kw)
 
     def test_nobody_listening_is_an_error_and_not_a_hang(self):
         dead = http.server.HTTPServer(('127.0.0.1', 0), Handler)

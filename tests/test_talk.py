@@ -97,6 +97,22 @@ class TestMemory(Tmp):
         self.assertEqual(mode(m.log), 0o600)
         self.assertEqual(self.memory().all()[0]['she'], 'Żyję.')  # another process, a restart: still there
 
+    def test_a_write_that_fails_leaves_the_file_as_it_was_and_nothing_behind(self):
+        path = os.path.join(self.dir, 'state', 'memory.json')
+        talk._write(path, 'stare')
+        for step in ('replace', 'fchmod'):  # the last step and one in the middle of the writing
+            with self.subTest(step=step):
+                with mock.patch.object(os, step, side_effect=OSError(28, 'No space left on device')), \
+                        self.assertRaises(OSError) as c:
+                    talk._write(path, 'nowe')
+                self.assertEqual(c.exception.errno, 28)
+                with open(path, encoding='utf-8') as f:
+                    self.assertEqual(f.read(), 'stare')
+                self.assertEqual(os.listdir(os.path.dirname(path)), ['memory.json'])  # no half-written copy next to it
+        talk._write(path, 'nowe')
+        with open(path, encoding='utf-8') as f:
+            self.assertEqual((f.read(), mode(path)), ('nowe', 0o600))
+
     def test_a_line_somebody_broke_by_hand_is_read_without_its_time_or_left_out(self):
         m = self.memory()
         m.add('dobre', 'Tak.', 'happy', NOON)
@@ -261,6 +277,11 @@ class TestQuestion(Tmp):
         err = talk.parse(json.dumps({'is_error': True, 'result': 'Claude usage limit reached'}))
         self.assertEqual((err['text'], err['error']), (None, 'Claude usage limit reached'))
         self.assertEqual(talk.parse(reply('   '))['error'], 'pusta odpowiedź')
+        # a complaint of nothing but blanks is no reason: the kind of the failure is, and without one the plain words
+        self.assertEqual(talk.parse(json.dumps({'is_error': True, 'result': ' \n '}))['error'], 'pusta odpowiedź')
+        self.assertEqual(talk.parse(json.dumps({'subtype': 'error_during_execution', 'result': '   '}))['error'],
+                         'error_during_execution')
+        self.assertEqual(talk.parse('{}')['error'], talk.NO_ANSWER)
         self.assertEqual(talk.parse(json.dumps({'structured_output': {'mood': 'happy'}}))['text'], None)
         for junk in ('not json', '[1]', '', None):
             self.assertIsNone(talk.parse(junk))
@@ -292,6 +313,13 @@ class TestQuestion(Tmp):
         # words on the stdout of a run that failed are not her answer
         odd = talk.ask('m', '/s', run=lambda c, **k: Done(reply('Słowa mimo błędu.', remember=['x']), 1, 'boom'))
         self.assertEqual((odd['text'], odd['remember'], odd['error']), (None, [], 'claude exit 1: boom'))
+        # a document that says nothing, from a run that failed: what the run said on stderr is the reason
+        for out in ('{}', json.dumps({'result': '  '}), json.dumps({'structured_output': {'mood': 'happy'}})):
+            with self.subTest(out=out):
+                self.assertEqual(talk.ask('m', '/s', run=lambda c, **k: Done(out, 2, 'boom\n'))['error'], 'claude exit 2: boom')
+                self.assertEqual(talk.ask('m', '/s', run=lambda c, **k: Done(out))['error'], 'pusta odpowiedź')
+        cut = Done(json.dumps({'subtype': 'error_max_turns'}), 1, 'boom')
+        self.assertEqual(talk.ask('m', '/s', run=lambda c, **k: cut)['error'], 'error_max_turns')  # the CLI's own word
 
 
 def t3_item(tid='th1', kind='question'):

@@ -63,28 +63,46 @@ def get_json(url, headers=None, pin=None, timeout=5):
     return send_json(url, headers, pin, timeout)
 
 
-def _read(r, max_bytes=None, total=None):
-    """The body of a response, within the bounds send_json describes."""
+def _read(r, max_bytes=None, total=None, sock=None):
+    """The body of a response, within the bounds send_json describes. `sock` is the socket it comes
+    through: with it no single read waits past the end of `total` (its own limit bounds one read, so a
+    body that stops halfway would hold the caller that much longer)."""
     if max_bytes is None and total is None:
         return r.read()
-    end, parts, size = None if total is None else time.monotonic() + total, [], 0
-    while True:
-        part = r.read1(65536)  # what has come so far: the checks below run between two reads
+    end = None if total is None else time.monotonic() + total
+    late = OSError(f'the answer took longer than {total:g} s') if total is not None else None
+    wait = sock.gettimeout() if sock is not None else None
+    parts, size = [], 0
+    while not r.isclosed():
+        cut = False  # the read below is bounded by what is left of `total`, not by the socket's own limit
+        if end is not None:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise late
+            cut = sock is not None and (wait is None or left < wait)
+            if cut:
+                sock.settimeout(left)
+        try:
+            part = r.read1(65536)  # what has come so far: the checks run between two reads
+        except TimeoutError:
+            if cut:
+                raise late from None
+            raise
         if not part:
-            return b''.join(parts)
+            break
         size += len(part)
         if max_bytes is not None and size > max_bytes:
             raise OSError(f'the answer is longer than {max_bytes} bytes')
-        if end is not None and time.monotonic() > end:
-            raise OSError(f'the answer took longer than {total:g} s')
         parts.append(part)
+    return b''.join(parts)
 
 
 def send_json(url, headers=None, pin=None, timeout=5, method='GET', body=None, max_bytes=None, total=None):
     """get_json for any method: `body` (a document) goes as JSON. The answer's document; None for an answer
     to anything but a GET that is empty or is no JSON (nothing is read from it). Every status but 2xx is
-    an error: a redirect is not followed (a token stays with the address it was meant for) and is not
-    taken for "done" either.
+    an error, "HTTP <status>" with the server's own reason, whatever became of the page that came with
+    it: a redirect is not followed (a token stays with the address it was meant for) and is not taken
+    for "done" either.
     `max_bytes` and `total` (seconds) bound the size of the answer and the time its body may take, for a
     caller somebody waits on; `timeout` alone only bounds each single read."""
     u = urllib.parse.urlsplit(url)
@@ -109,11 +127,12 @@ def send_json(url, headers=None, pin=None, timeout=5, method='GET', body=None, m
             data = json.dumps(body, ensure_ascii=False).encode()
             headers['Content-Type'] = 'application/json'
         conn.request(method, path, body=data, headers=headers)
+        sock = conn.sock  # the connection lets go of it once an answer that closes it has begun
         r = conn.getresponse()
         ok = 200 <= r.status < 300
         try:
-            answer = _read(r, max_bytes, total)
-        except OSError:
+            answer = _read(r, max_bytes, total, sock)
+        except (OSError, http.client.HTTPException):  # too long, too slow, or broken off halfway
             if ok:
                 raise
             answer = b''  # the status is the trouble to tell

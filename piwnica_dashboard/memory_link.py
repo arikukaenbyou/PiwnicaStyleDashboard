@@ -14,7 +14,9 @@ What was said before the link was turned on stays on this machine; what she was 
 (talk.Memory.notes) is sent whole, since it is one list and not a history.
 
 The dashboard and `piwnica-dashboard talk --here` are two processes with one journal and one state file:
-the file is what holds (each change is merged into it under a lock), and one sending runs at a time.
+the file is what holds (each change is merged into it under a lock), and one sending runs at a time. A
+process keeps for itself only what the file does not say: a field it could not write down, until another
+process writes that field, and the whole state when the file is lost.
 """
 import hashlib
 import json
@@ -161,7 +163,9 @@ class MemoryLink:
         self.retry_at = 0.0  # no request before this time
         self.error = None  # the last trouble, None once a request went through
         self.off = None  # why nothing is asked any more in this run: the server refuses this token
-        self.unsaved = {}  # fields the file could not take (a full disk): they go with the next write
+        # fields the file could not take (a full disk), each with what the file had for it then: they go
+        # with the next write, unless another process has written that field since
+        self.unsaved = {}
         self.st = self._load()  # {'doc': view(), 'pulled_at', 'sent_until', 'sent_mark', 'notes_sent'}
 
     def begin(self, memory):
@@ -189,28 +193,38 @@ class MemoryLink:
         out.update({k: st[k] for k in ('sent_mark', 'notes_sent') if isinstance(st.get(k), str)})
         return out
 
+    def _merged(self, disk):
+        """The state with `disk` being what the file holds now. A field of the file wins (another process
+        may have moved it on), except over what this process could not write down while the file still
+        has for it what it had then. What the file does not have (it was removed, or somebody broke it)
+        is what this process knew: the next write puts it back."""
+        self.unsaved = {k: (v, then) for k, (v, then) in self.unsaved.items() if disk.get(k) == then}
+        return {**self.st, **disk, **{k: v for k, (v, _then) in self.unsaved.items()}}
+
     def _look(self):
-        """The state as the file has it now (another process may have moved it on), with what this one
-        could not write down; without a readable file, the state this process had."""
-        disk = self._load()
-        if disk:
-            self.st = dict(disk, **self.unsaved)
+        """The state as it stands now: _merged() of the file."""
+        self.st = self._merged(self._load())
         return self.st
 
     def _keep(self, unless=None, **changes):
         """These fields into the file, the others left as another process wrote them; none of them when the
-        file has the field `unless` by now (another process was first). False when it could not be written."""
+        state has the field `unless` by now (another process was first). False when it could not be
+        written: the fields are kept for the next write then."""
         try:
             with talk._held(self.path):
-                st = dict(self._load(), **self.unsaved)
-                if unless not in st:
+                st = self._merged(self._load())
+                if unless is None or unless not in st:
                     st.update(changes)
                 talk._write(self.path, json.dumps(st, ensure_ascii=False))
                 self.st, self.unsaved = st, {}
             return True
         except OSError as e:
-            self.unsaved.update(changes)
-            self.st = dict(self.st, **changes)
+            disk = self._load()  # replaced in one step by whoever writes it: read whole also without the lock
+            st = self._merged(disk)
+            if unless is None or unless not in st:
+                self.unsaved.update({k: (v, disk.get(k)) for k, v in changes.items()})
+                st.update(changes)
+            self.st = st
             self._say(f'cannot write {self.path}: {e}')
             return False
 

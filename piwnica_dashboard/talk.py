@@ -71,6 +71,7 @@ SCHEMA = {
 EMPTY = {'text': None, 'mood': 'neutral', 'remember': [], 'forget': [], 'error': None, 'ms': None, 'cost': None,
          'note': None}  # note: what the answer changed in her memory, shown under it
 FORGET_MAX = 5  # remembered things one answer may drop
+NO_ANSWER = 'pusta odpowiedź'  # the reason when the CLI gave none of its own
 TIRED = 'Na dziś wystarczy rozmów: doszłyśmy do dziennego limitu (talk_daily w konfiguracji).'
 DEFAULT_PERSONA = ('Jesteś postacią, która mieszka na pulpicie właściciela tego komputera i pomaga mu w codziennej '
                    'pracy: życzliwa, konkretna, z poczuciem humoru. O sobie mówisz w rodzaju żeńskim.')
@@ -152,14 +153,19 @@ def _held(path):
 
 
 def _write(path, text):
-    """The whole file, private (0600), replaced in one step."""
+    """The whole file, private (0600), replaced in one step; left as it was when that cannot be done."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = f'{path}.{os.getpid()}.tmp'
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, 'w', encoding='utf-8') as f:
-        os.fchmod(fd, 0o600)  # a file left behind by an older run keeps its mode otherwise
-        f.write(text)
-    os.replace(tmp, path)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            os.fchmod(fd, 0o600)  # a file left behind by an older run keeps its mode otherwise
+            f.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)  # no half-written copy stays next to it: on a full disk it would hold the room
+        raise
 
 
 # -- from the owner to the running dashboard ---------------------------------------------------------
@@ -466,7 +472,7 @@ def parse(stdout):
         return None
     if not isinstance(doc, dict):
         return None
-    result = doc.get('result') if isinstance(doc.get('result'), str) else ''
+    result = doc['result'].strip() if isinstance(doc.get('result'), str) else ''
     v = doc.get('structured_output')
     if not isinstance(v, dict):
         try:
@@ -479,7 +485,7 @@ def parse(stdout):
     text = v.get('text')
     failed = doc.get('is_error') or doc.get('subtype') not in (None, 'success')  # e.g. error_max_turns
     if failed or not isinstance(text, str) or not text.strip():
-        why = _s(doc['subtype'], 60) if failed and doc.get('subtype') else 'pusta odpowiedź'
+        why = _s(doc['subtype'], 60) if failed and doc.get('subtype') else NO_ANSWER
         out['error'] = _s(result, 160) if result else why
         return out
     text = text.strip()
@@ -505,7 +511,9 @@ def ask(msg, system_file, claude='claude', model='claude-sonnet-5-6', effort='lo
     except (OSError, subprocess.SubprocessError) as e:
         return dict(EMPTY, error=f'{type(e).__name__}: {e}'[:160])
     r = parse(p.stdout)
-    if r is None or (p.returncode != 0 and r['text']):  # words on stdout of a run that failed are no answer of hers
+    # words on the stdout of a run that failed are no answer of hers, and a document that says nothing is
+    # no reason: what the run said on stderr is
+    if r is None or (p.returncode != 0 and (r['text'] or r['error'] == NO_ANSWER)):
         return dict(EMPTY, error=f'claude exit {p.returncode}: {(p.stderr or p.stdout or "").strip()[-140:]}')
     return r
 

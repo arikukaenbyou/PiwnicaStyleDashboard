@@ -321,6 +321,7 @@ class TestBubble(unittest.TestCase):
                        '#bubble[data-kind="talk"] .head',
                        # a long answer: its height is capped and the wheel scrolls it (WebKit does not by itself here)
                        'max-height: 164px; overflow-y: auto', "addEventListener('wheel'", 'scrollTop = 0',
+                       'Math.min(60, Math.round(e.currentTarget.clientHeight * 0.6))',  # a notch skips no line
                        # what an answer changed in her memory: its own line under her words, never scrolled out of sight
                        '<div class="note"></div>', "['.note', q.note]", "el.classList.toggle('noted', !!q.note)",
                        '#bubble .note:empty { display: none; }', '#bubble.noted .text { max-height: 103px; }'):
