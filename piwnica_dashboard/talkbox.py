@@ -138,5 +138,7 @@ def run(cfg, send=talk.request_say):
     GLib.set_prgname('piwnica-dashboard-talk')  # the window's class for the window manager, not "__main__.py"
     Gdk.set_program_class('Piwnica-dashboard-talk')
     win = TalkBox(*box(mons[i], cfg.get('mascot'), mascot.place, mascot.bubble_box), send)
+    if (cfg.get('wise_one') or {}).get('voice'):
+        talk.request_wake()
     Gtk.main()
     return 0 if win.sent else 1

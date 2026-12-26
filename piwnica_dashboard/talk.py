@@ -143,11 +143,27 @@ def _at(value):
 
 # -- from the owner to the running dashboard ---------------------------------------------------------
 
+WAKE = 'wake'
+
+
 def request_say(text, path=None, now=None):
     """`piwnica-dashboard talk`: hands a sentence to the running dashboard. Several wait in line."""
     d = path or say_dir()
     doc = {'text': str(text), 'at': time.time() if now is None else now}
     _write(os.path.join(d, f'{time.time_ns():020d}-{os.getpid()}.json'), json.dumps(doc, ensure_ascii=False))
+
+
+def request_wake(path=None):
+    """The box to write in has opened: her voice may start loading. An empty file, hear() in app.py takes it."""
+    _write(os.path.join(path or say_dir(), WAKE), '')
+
+
+def take_wake(path=None):
+    try:
+        os.remove(os.path.join(path or say_dir(), WAKE))
+        return True
+    except OSError:
+        return False
 
 
 def take_said(path=None, now=None, max_age=600):

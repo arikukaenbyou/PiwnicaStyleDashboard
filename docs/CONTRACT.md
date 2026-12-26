@@ -19,6 +19,7 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `GET /api/luneta/state?game={game}` | ariku.pl (kontrakt agenta Lunety) | token urządzenia Lunety | 5 s | 300 s, po jednym zapytaniu na grę |
 | `GET /api/luneta/wise-one/memory` | ariku.pl (propozycja, #1546) | token urządzenia Lunety głównego właściciela: plik `[wise_one] link_token_file`; inne konto dostaje 403 | `[wise_one] link_timeout`, 4 s | przed odpowiedzią w rozmowie, najwyżej raz na 30 s |
 | `POST /api/luneta/wise-one/memory` | ariku.pl (propozycja, #1546) | jak wyżej | jak wyżej | po odpowiedzi w rozmowie, gdy jest co wysłać |
+| `POST /v1/audio/speech`, `GET /health` | serwer mowy na tym komputerze (`[wise_one] voice_url`, http albo gniazdo `unix:`) | brak | 60 s, `/health` 2 s | gdy Wise One czyta odpowiedź na głos (`voice = true`), raz na zdanie |
 | `GET /api/v1/tasks` | Vikunja | plik `[wise_one] token_file`, inaczej zmienna `VIKUNJA_API_TOKEN` | 10 s | Wise One 300 s, kowadło `[anvil] interval` 60 s; po błędach coraz rzadziej, do 1 h |
 | `GET /api/v1/tasks/{id}/comments` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One |
 | `GET /api/v1/projects` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One, najwyżej raz na godzinę |

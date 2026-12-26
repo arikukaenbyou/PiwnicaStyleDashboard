@@ -240,6 +240,8 @@ class App:
 
     def quit(self):
         health.remove(self.health_path)
+        if self.wise:
+            self.wise.close()
         Gtk.main_quit()
         return False
 
@@ -271,12 +273,15 @@ class WiseOneDriver:
         log = lambda s: print(s, flush=True)  # noqa: E731
         self.wise = wise_one.WiseOne(sec, log=log)
         self.talk, self.moods, self.reacted, self.linked = None, sec.get('moods') or {}, None, False
+        self.voice, self.voice_on, self.said_aloud, self.in_game = None, bool(sec.get('voice')), None, False
         if sec.get('talk', True):
             from . import talk
+            from .voice import Voice
             self.talk = talk
             talker = talk.Talker.for_wise(sec, self.wise, panels, log=log)
             self.wise.talker, self.linked = talker.answer, talker.link is not None
             self.wise.on_change = lambda: GLib.idle_add(self.refresh)  # from the answering thread: show it now
+            self.voice = Voice.from_config(sec, self.may_speak, log=log)
             self.wise.recover()  # an action the last run was cut short in
             GLib.timeout_add(400, steady(self.hear, 'wise one talk'))
         self.t3 = T3Collector(sec.get('t3_home', '~/.t3'), interval=int(sec.get('t3_interval', 30)))
@@ -288,17 +293,28 @@ class WiseOneDriver:
         self.away = False
         mascot.on_answer = self.on_answer
         print(f'{TITLE}: wise one on: T3 Code' + (', Vikunja' if self.vik else ' (no vikunja_url)')
-              + (', talk' if self.talk else '') + (', memory link' if self.linked else ''), flush=True)
+              + (', talk' if self.talk else '') + (', memory link' if self.linked else '')
+              + (', voice' if self.voice else ''), flush=True)
         GLib.timeout_add_seconds(2, steady(self.tick, 'wise one'))
 
     def hear(self):
         """What the owner wrote to her since the last look (`piwnica-dashboard talk`): one directory
         listing. Taken also while she is hidden: the answer waits in the bubble until she is back."""
         said = self.talk.take_said()
+        if self.voice and self.talk.take_wake():
+            self.voice.wake()  # the box is open: it loads while the owner writes and she thinks
         for text in said:
             self.wise.said(text)
         if said:
+            if self.voice:
+                self.voice.wake()
             self.tick()
+
+    def may_speak(self):
+        """[wise_one] voice as it is in the file now, so that switching it off works at once; never over a game or
+        anything fullscreen."""
+        on = config_mod.read_value(self.config_path, 'wise_one', 'voice', False) if self.config_path else self.voice_on
+        return bool(on) and not self.playing() and not self.game()
 
     def refresh(self):
         """Her answer has come (the answering thread asks for this through the main loop): no waiting for the tick."""
@@ -316,9 +332,16 @@ class WiseOneDriver:
         if q.get('mood') and q['id'] != self.reacted:
             self.reacted = q['id']
             m.react(self.talk.mood_acts(q['mood'], m.can['motions'], m.can['emotes'], self.moods))
+        if self.voice and q.get('aloud') and q.get('aloud') != self.said_aloud:  # once, whatever else the bubble changes
+            self.said_aloud = q['aloud']
+            self.voice.say(q['text'])
 
     def tick(self):
         m = self.mascot
+        if self.voice and self.playing() != self.in_game:
+            self.in_game = not self.in_game
+            if self.in_game:
+                self.voice.release()
         hidden = m.paused or not m.ready  # for a game: the questions wait (and do not time out)
         quiet = hidden or (self.game() and not self.ask_in_games)  # she stays ([mascot] in_games), the questions wait
         if self.talk or not quiet:  # what the owner writes to her is answered at once, also during a game: she is
@@ -342,6 +365,8 @@ class WiseOneDriver:
 
     def on_answer(self, qid, choice):
         stays = False
+        if self.voice:
+            self.voice.hush()
         for kind, arg in self.wise.answer(qid, choice):
             if kind == 'open' and arg:
                 link = app_link(arg, Gio.AppInfo.get_default_for_uri_scheme)
@@ -362,7 +387,14 @@ class WiseOneDriver:
             print(f'{TITLE}: wise one: {trouble}: {e}', flush=True)
 
     def status(self):
-        return self.wise.status()
+        st = self.wise.status()
+        if self.voice and self.voice.error:
+            st['error'] = st['error'] or f'voice: {self.voice.error}'
+        return st
+
+    def close(self):
+        if self.voice:
+            self.voice.close()
 
 
 def start_mascot(cfg, mon):
