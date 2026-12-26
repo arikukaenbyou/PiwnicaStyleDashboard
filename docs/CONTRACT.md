@@ -21,6 +21,8 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `POST /api/luneta/wise-one/memory` | ariku.pl (propozycja, #1546) | jak wyżej | jak wyżej | po odpowiedzi w rozmowie, gdy jest co wysłać |
 | `GET /api/v1/tasks` | Vikunja | plik `[wise_one] token_file`, inaczej zmienna `VIKUNJA_API_TOKEN` | 10 s | Wise One 300 s, kowadło `[anvil] interval` 60 s; po błędach coraz rzadziej, do 1 h |
 | `GET /api/v1/tasks/{id}/comments` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One |
+| `GET /api/v1/projects` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One, najwyżej raz na godzinę |
+| `PUT /api/v1/projects/{id}/tasks` | Vikunja | jak wyżej, token z prawem tworzenia zadań | 10 s, treść odpowiedzi 15 s | tylko po kliknięciu „Tak” pod propozycją zadania; bez ponawiania |
 | `GET /api/v1/repos/{full}/actions/runs` | Forgejo | plik `[builds] token_file`, inaczej `FORGEJO_API_KEY` (ze środowiska albo z `.env.local` instalacji afterlife) | 10 s | `[builds] interval`, 30 s |
 | `GET /api/v1/repos/{full}/actions/runs/{id}/jobs` | Forgejo | jak wyżej | 8 s | jak wyżej |
 | `GET /api/v1/repos/{full}/tags` | Forgejo | jak wyżej | 5 s | jak wyżej |
@@ -262,6 +264,11 @@ Kod: `collect/vikunja.py`. Czytane pola zadania: `id`, `title`, `description` (H
 repo …”), `due_date`, `done`, `done_at`, `priority`, `project_id`, `created`, `updated`; komentarza: `created`,
 `comment` (zaczyna się od „biorę” albo „oddaję”). Brak pola = zadanie bez terminu albo niewybrane. Bez tokenu
 albo przed pierwszą udaną odpowiedzią: Wise One pyta tylko o wątki T3 Code, kowadło milczy.
+
+Projekty: `id`, `title`, `is_archived` (bez archiwalnych i bez widoków z `id` poniżej zera); bez nich Wise One nie
+proponuje zadań. Jedyny zapis to nowe zadanie: `{"title": tekst, "description": HTML z akapitów <p>}`, a z odpowiedzi
+czytane jest `id`. Kod 4xx to odmowa; 5xx, przekroczony czas albo odpowiedź bez `id` znaczą „nie wiadomo, czy
+powstało”: dashboard nie ponawia, tylko prosi o sprawdzenie. Zmian, zamykania i usuwania zadań w kodzie nie ma.
 
 ## Forgejo
 

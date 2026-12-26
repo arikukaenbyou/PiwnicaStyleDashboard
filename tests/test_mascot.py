@@ -309,14 +309,18 @@ class TestBubble(unittest.TestCase):
         q = {'id': 'talk#2', 'kind': 'talk', 'head': 'Ty: hej', 'text': '…', 'choices': [], 'wait': True, 'mood': 'happy'}
         sent = json.loads(mascot.ask_js(q)[len('bubble.ask('):-1])
         self.assertEqual(sent, {'id': 'talk#2', 'head': 'Ty: hej', 'text': '…', 'choices': [], 'kind': 'talk', 'wait': True,
-                                'note': None})
+                                'plan': None, 'note': None})
         noted = json.loads(mascot.ask_js(dict(q, note='Zapisane w pamięci: „x”.'))[len('bubble.ask('):-1])
         self.assertEqual(noted['note'], 'Zapisane w pamięci: „x”.')
+        planned = json.loads(mascot.ask_js(dict(q, plan='Przypomnienie dziś 18:30:\nx', action={'path': '/r'}))[len('bubble.ask('):-1])
+        self.assertEqual((planned['plan'], 'action' in planned), ('Przypomnienie dziś 18:30:\nx', False))
 
     def test_page_has_the_bubble(self):
         with open(mascot.PAGE, encoding='utf-8') as f:
             page = f.read()
-        for needle in ('window.bubble', "say('bubble:0,0,0,0')", 'answer:${JSON.stringify([q.id, id])}', 'notice()',
+        for needle in ("['.plan', q.plan]", "id === 'yes' && q.plan", 'plan.scrollTop + plan.clientHeight < plan.scrollHeight - 4',
+                       'performance.now() - since < 500',  # "Tak" waits for the end of the plan and for the first moment
+                       'window.bubble', "say('bubble:0,0,0,0')", 'answer:${JSON.stringify([q.id, id])}', 'notice()',
                        "el.dataset.kind = q.kind || ''", "el.classList.toggle('wait', !!q.wait)",
                        '#bubble[data-kind="talk"] .head',
                        # a long answer: its height is capped and the wheel scrolls it (WebKit does not by itself here)

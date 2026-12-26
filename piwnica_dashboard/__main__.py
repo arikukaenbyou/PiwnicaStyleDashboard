@@ -384,8 +384,8 @@ def cmd_talk(args, cfg):
         from .collect import t3code
         w = wise_one.WiseOne(sec, log=lambda s: None)
         w.feed(t3=t3code.waiting(sec.get('t3_home', '~/.t3')), vik=vikunja_now(sec) if sec.get('vikunja_url') else None)
-        # spawn: what is sent to a linked memory goes before this process ends
-        talker = talk.Talker.for_wise(sec, w, log=lambda s: None, spawn=lambda fn: fn())
+        # act: nobody could click "Tak" here; spawn: what is sent to a linked memory goes before this process ends
+        talker = talk.Talker.for_wise(sec, w, act=False, log=lambda s: None, spawn=lambda fn: fn())
         try:
             r = talker.answer(words)
         finally:
@@ -428,7 +428,7 @@ def cmd_wise_one(args, cfg):
         if w.error:
             print(w.error, file=sys.stderr)
             return 1
-        print(f'#{args.cancel}: ' + ('start cancelled' if ok else 'nothing scheduled'))
+        print(f'{args.cancel}: ' + ('cancelled' if ok else 'nothing scheduled under this id'))
         return 0 if ok else 1
     now = time.time()
     t3 = t3code.waiting(sec.get('t3_home', '~/.t3'))
@@ -454,9 +454,13 @@ def cmd_wise_one(args, cfg):
                        if v else 'not judged yet (--triage)')
             print(f'  task #{c["id"]:<5} {c["repo"][:20]:<20} {c["title"][:50]}\n               -> {verdict}')
     for s in w.st['scheduled']:
-        print(f'scheduled #{s["id"]} {wise_one.fmt_when(s["at"], now)} on {s["model"]}: {s["title"][:60]}')
+        print(f'scheduled {s["id"]} {wise_one.fmt_when(s["at"], now)} on {s["model"]}: {s["title"][:60]}')
+    for m in sorted(w.st['reminders'], key=lambda m: m['at']):
+        print(f'reminder {m["id"]} {wise_one.fmt_when(m["at"], now)}: {m["text"][:80]}')
     for x in w.st['launched'][-5:]:
-        print(f'started  #{x["task"]} {wise_one.fmt_when(x["at"], now)} on {x["model"]}: thread {x["thread"]}')
+        print(f'started  {x["task"]} {wise_one.fmt_when(x["at"], now)} on {x["model"]}: thread {x["thread"]}')
+    for d, what in w.journal.last(now):
+        print(f'action   {d.get("kind")} {wise_one.fmt_when(d["at"], now)}: {what}: {str(d.get("text"))[:60]}')
     return 0
 
 
@@ -502,7 +506,8 @@ def main(argv=None):
     ma.add_argument('names', nargs='+')
     wo = sub.add_parser('wise-one', help='what Wise One asks about: T3 Code, Vikunja due dates, tasks and their model')
     wo.add_argument('--ask-test', nargs='?', const='', metavar='TEXT', help='show a test question in the running bubble')
-    wo.add_argument('--cancel', type=int, metavar='TASK', help='cancel the scheduled start of a Vikunja task')
+    wo.add_argument('--cancel', metavar='ID', help='cancel a scheduled start (the number of the Vikunja task, or the id '
+                                                   'listed) or a reminder')
     wo.add_argument('--triage', action='store_true', help='judge the candidates without a verdict now (claude -p)')
     tk = sub.add_parser('talk', help='write to the character: a box on screen, or the words given here')
     tk.add_argument('words', nargs='*', help='what to say; without words a box to type in opens')

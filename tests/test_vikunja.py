@@ -1,5 +1,7 @@
+import http.client
 import os
 import shutil
+import socket
 import tempfile
 import unittest
 import urllib.parse
@@ -66,6 +68,9 @@ class TestVikunja(unittest.TestCase):
             calls.append((url, headers))
             u = urllib.parse.urlsplit(url)
             q = dict(urllib.parse.parse_qsl(u.query))
+            if u.path.endswith('/projects'):
+                return [{'id': 1, 'title': 'Inbox'}, {'id': -2, 'title': 'Ja'}, {'id': 9, 'title': 'Stare', 'is_archived': True},
+                        {'id': 15, 'title': 'Luneta'}, {'id': 16, 'title': 'Luneta'}]
             if u.path.endswith('/comments'):
                 return [{'comment': 'biorę: sesja 9', 'created': 'x'}] if '/tasks/11/' in u.path else []
             if q.get('s') == 'Kto bierze':
@@ -90,6 +95,61 @@ class TestVikunja(unittest.TestCase):
         self.assertEqual(d['candidates'][0]['path'], os.path.join(self.dir, 'piwnica'))
         self.assertTrue(all(h == {'Authorization': 'Bearer secret'} for _u, h in calls))
         self.assertTrue(calls[0][0].startswith('https://v.example/api/v1/tasks?'))
+        self.assertEqual(d['projects'], {'Inbox': 1, 'Luneta': 15})
+
+    def test_the_names_of_the_projects_once_an_hour_and_their_trouble_costs_nothing_else(self):
+        asked, self.now, self.down = [], NOW, False
+
+        def fetch(url, headers=None, timeout=None):
+            if '/projects' not in url:
+                return []
+            asked.append(url)
+            if self.down:
+                raise OSError('HTTP 502')
+            return [{'id': 1, 'title': 'Inbox'}]
+
+        token = os.path.join(self.dir, 'token')
+        with open(token, 'w') as f:
+            f.write('secret')
+        c = vikunja.VikunjaCollector('https://v.example', token, repos_dir=self.dir, host='x', background=False, fetch=fetch,
+                                     clock=lambda: self.now)
+        c._fetch()
+        self.assertEqual((c._fetch()['projects'], len(asked)), ({'Inbox': 1}, 1))
+        self.now, self.down = NOW + 3601, True
+        self.assertEqual(c._fetch(), {'due': [], 'candidates': [], 'projects': {'Inbox': 1}, 'error': None})  # the last known
+        c._fetch()
+        self.assertEqual(len(asked), 3)  # asked again with every look until it works
+
+    def test_a_new_task_is_one_put_with_the_text_escaped(self):
+        sent = []
+
+        def send(url, **kw):
+            sent.append((url, kw))
+            return {'id': 77, 'title': 'x'}
+
+        r = vikunja.create_task('https://v.example/', 'secret', 15, 'Kup <b>chleb</b>', 'raz\n\n<script>x</script> & dwa', send=send)
+        self.assertEqual(r, {'id': 77, 'link': 'https://v.example/tasks/77'})
+        (url, kw), = sent
+        self.assertEqual((url, kw['method'], kw['headers']), ('https://v.example/api/v1/projects/15/tasks', 'PUT',
+                                                              {'Authorization': 'Bearer secret'}))
+        self.assertEqual(kw['body'], {'title': 'Kup <b>chleb</b>',  # Vikunja keeps a title as plain text
+                                      'description': '<p>raz</p><p>&lt;script&gt;x&lt;/script&gt; &amp; dwa</p>'})
+
+    def test_a_task_that_may_have_been_made_all_the_same_is_said_to_be_unsure(self):
+        def broken(e):
+            def send(*_a, **_k):
+                raise e
+            return vikunja.create_task('https://v.example', 't', 1, 'x', send=send)
+
+        self.assertEqual(broken(OSError('HTTP 403 Forbidden')), {'error': 'HTTP 403 Forbidden'})
+        self.assertNotIn('unsure', broken(ConnectionRefusedError('nikt nie słucha')))
+        self.assertNotIn('unsure', broken(socket.gaierror('nie ma takiej nazwy')))
+        self.assertEqual(broken(OSError('HTTP 502')), {'error': 'HTTP 502', 'unsure': True})
+        self.assertTrue(broken(TimeoutError('timed out'))['unsure'])
+        self.assertTrue(broken(http.client.IncompleteRead(b''))['unsure'])
+        self.assertTrue(vikunja.create_task('https://v.example', 't', 1, 'x', send=lambda *a, **k: None)['unsure'])
+        self.assertEqual(vikunja.create_task('https://v.example', None, 1, 'x', send=None), {'error': 'no token'})
+        self.assertEqual(vikunja.create_task('', 't', 1, 'x', send=None), {'error': 'no vikunja_url'})
 
     def test_no_token_and_backoff(self):
         c = vikunja.VikunjaCollector('https://v.example', '/nonexistent', background=False, fetch=None, interval=300)

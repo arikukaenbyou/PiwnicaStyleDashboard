@@ -9,13 +9,18 @@ what she noticed (context.py; `context = false` in [wise_one] turns both off).
 
 Asked about a task, the owner picks a time; at that time a T3 Code thread is started for it (`t3 thread
 start`, in a new worktree) with the model triage.py chose, unless the week's limit for that model is
-nearly used up -- then Wise One asks again. Nothing is written to Vikunja: the thread claims the task.
+nearly used up -- then Wise One asks again. The thread claims the task in Vikunja itself.
 
 She also answers: what the owner writes to her (`piwnica-dashboard talk`) comes in through said(), stands
 in the bubble while talk.py asks `claude -p` in a thread, and is replaced by her answer. That is the
 owner's own doing, so it shows at once: in the quiet hours, during a game, in front of a question.
 
-State (snoozes, answers, triage verdicts, scheduled starts) lives in
+Asked to do something, she proposes it under her answer (actions.py): a reminder, a task for Vikunja, a
+thread for an order. "Tak" is the only way it gets done; "Nie", three minutes of silence or the next sentence
+let it go. A thread for an order is a start like the others (_schedule, _start_due, launch), and a reminder
+shows at its time whatever goes on -- the quiet hours, a game -- and stays until it is clicked.
+
+State (snoozes, answers, triage verdicts, scheduled starts, reminders) lives in
 $XDG_STATE_HOME/piwnica-dashboard/wise-one.json, so a restart forgets nothing.
 """
 import json
@@ -26,17 +31,20 @@ import subprocess
 import threading
 import time
 
-from . import context
+from . import actions, context
 from . import triage as triage_mod
+from .collect import vikunja
+from .when import at_clock, fmt_when, slot_time
 
 FOREVER = 4102444800  # 2100-01-01: "do not ask about this again" (until its signature changes)
-WEEKDAYS = ('pon', 'wt', 'śr', 'czw', 'pt', 'sob', 'nd')
 T3_TEXT = {
     'question': ('Decyzja w T3', 'W „{project}” wątek „{title}” czeka na Twoją odpowiedź.'),
     'plan': ('Plan do akceptacji', '„{title}” ({project}) ma gotowy plan. Akceptujesz?'),
     'failed': ('Coś padło', 'Wątek „{title}” ({project}) skończył się błędem.'),
     'finished': ('Wątek skończył', '„{title}” ({project}) skończył pracę. Zerkniesz?'),
 }
+MAX_REMINDERS = 100
+NO_TRACE = ' Tego wyniku nie udało się zapisać w dzienniku.'
 DEFAULT_MODELS = {
     'sonnet': {'provider': 'claudeAgent', 'model': 'claude-sonnet-5-6', 'effort': 'medium', 'label': 'Sonnet 5.6'},
     'opus': {'provider': 'claudeAgent', 'model': 'claude-opus-5-6', 'effort': 'high', 'label': 'Opus 5.6'},
@@ -81,42 +89,6 @@ def take_test(path):
     return text or 'Test dymka'
 
 
-def fmt_when(ts, now):
-    """'dziś 21:00', 'jutro 9:00', 'wczoraj 18:00' or 'pon 15.12 18:00' in local time."""
-    t, n = time.localtime(ts), time.localtime(now)
-    days = (time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 12, 0, 0, 0, 0, -1))
-            - time.mktime((n.tm_year, n.tm_mon, n.tm_mday, 12, 0, 0, 0, 0, -1))) // 86400
-    hm = f'{t.tm_hour}:{t.tm_min:02d}'
-    word = {0: 'dziś', 1: 'jutro', -1: 'wczoraj'}.get(int(days))
-    return f'{word} {hm}' if word else f'{WEEKDAYS[t.tm_wday]} {t.tm_mday}.{t.tm_mon:02d} {hm}'
-
-
-def at_clock(now, hh, mm, day_offset=0):
-    n = time.localtime(now)
-    return time.mktime((n.tm_year, n.tm_mon, n.tm_mday + day_offset, hh, mm, 0, 0, 0, -1))
-
-
-def slot_time(slot, now):
-    """Unix time of a [wise_one] slot: 'teraz' / 'now', 'HH:MM' (today, or tomorrow once past),
-    'jutro HH:MM', '+2h' / '+30m'. None for one that cannot be read."""
-    s = str(slot).strip().lower()
-    if s in ('teraz', 'now'):
-        return now
-    m = re.fullmatch(r'\+(\d+)\s*([hm])', s)
-    if m:
-        return now + int(m.group(1)) * (3600 if m.group(2) == 'h' else 60)
-    m = re.fullmatch(r'(jutro\s+|tomorrow\s+)?(\d{1,2}):(\d{2})', s)
-    if not m:
-        return None
-    hh, mm = int(m.group(2)), int(m.group(3))
-    if hh > 23 or mm > 59:
-        return None
-    if m.group(1):
-        return at_clock(now, hh, mm, 1)
-    t = at_clock(now, hh, mm)
-    return t if t > now else at_clock(now, hh, mm, 1)
-
-
 def in_quiet(now, quiet):
     """[from_hour, to_hour] of the night (e.g. [23, 8]); [] or equal hours = never quiet."""
     try:
@@ -149,7 +121,25 @@ def base_ref(path, run=subprocess.run):
     return 'main'
 
 
+def named(s):
+    """'#943 „Panel now”' for a Vikunja task to start, '„Popraw README”' for an order of the owner's (its id,
+    'polecenie-…', only names the branch)."""
+    return f'„{s["title"]}”' if s.get('order') else f'#{s["id"]} „{s["title"]}”'
+
+
+def order_brief(task, model_label):
+    return (f'{task["title"]}\n\n'
+            f'Polecenie właściciela, przekazane przez Wise One z dashboardu i przez niego zatwierdzone '
+            f'(repo {task.get("repo") or "?"}, {model_label}):\n\n{task["order"]}\n\n'
+            f'1. Krótki plan, potem wykonanie w tym worktree (gałąź wise-one/{task["id"]}). Przy większej pracy '
+            f'zgłoś się przez `genesis session set`, gdy to polecenie jest na tym komputerze.\n'
+            f'2. Pełne testy repo, commit po polsku. Bez pusha, PR i zmian na zewnątrz bez „go” właściciela.\n'
+            f'3. Na koniec krótki raport tutaj.\n')
+
+
 def brief(task, model_label, reason):
+    if task.get('order'):
+        return order_brief(task, model_label)
     tid = task['id']
     return (f'Zadanie Vikunji #{tid}: {task["title"]}\n'
             f'Repo: {task.get("repo") or "?"}. Odpalone przez Wise One z dashboardu: {model_label}'
@@ -162,7 +152,8 @@ def brief(task, model_label, reason):
 
 
 def start_command(t3, task, spec, base):
-    return [t3, 'thread', 'start', task['path'], '-', '--title', f'#{task["id"]} {task["title"]}'[:120],
+    title = task['title'] if task.get('order') else f'#{task["id"]} {task["title"]}'
+    return [t3, 'thread', 'start', task['path'], '-', '--title', title[:120],
             '--provider', spec['provider'], '--model', spec['model'], '--option', f'effort={spec["effort"]}',
             '--worktree', base, '--branch', f'wise-one/{task["id"]}', '--json']
 
@@ -184,7 +175,7 @@ def thread_id(stdout):
 
 
 def launch(task, spec, reason, t3='t3', run=subprocess.run):
-    """Starts the T3 Code thread for a task. {'thread': id} or {'error': why}."""
+    """Starts the T3 Code thread for a task or an order. {'thread': id} or {'error': why}."""
     exe = shutil.which(t3) if not t3.startswith('/') else t3
     if not exe:
         return {'error': 't3 not found'}
@@ -210,7 +201,7 @@ class WiseOne:
     """Decides what Wise One asks next and what an answer does."""
 
     def __init__(self, sec, path=None, clock=time.time, log=print, spawn=in_thread, triager=None, launcher=None,
-                 front=context.front_app, talker=None):
+                 front=context.front_app, talker=None, tasker=None, journal=None):
         self.sec = sec or {}
         self.path = path or state_path()
         self.clock, self.log, self.spawn = clock, log, spawn
@@ -218,6 +209,10 @@ class WiseOne:
                                                                   model=self.sec.get('triage_model', 'claude-sonnet-5-6')))
         self.launcher = launcher or (lambda task, spec, reason: launch(task, spec, reason, t3=self.sec.get('t3', 't3')))
         self.talker = talker  # (what the owner said, now) -> {'text', 'mood', 'error'} (talk.Talker.answer); None = off
+        self.tasker = tasker or (lambda a: vikunja.create_task(
+            self.sec.get('vikunja_url'), vikunja.read_token(self.sec.get('token_file')), a['project_id'], a['text'],
+            '\n'.join(x for x in (a['more'], f'Dodane przez Wise One z pulpitu, {time.strftime("%Y-%m-%d %H:%M")}.') if x)))
+        self.journal = journal or actions.Journal(os.path.join(os.path.dirname(self.path), 'wise-one-actions.jsonl'))
         self.talking = None  # what the owner said, while the answer is on its way
         self.heard = []  # said meanwhile, oldest first
         self.talk_seq = 0
@@ -238,7 +233,7 @@ class WiseOne:
     # -- state ---------------------------------------------------------------------------------
     def _blank(self):
         return {'quiet': {}, 'triage': {}, 'triage_day': ['', 0], 'scheduled': [], 'launched': [], 'notes': [],
-                'last_answer': 0.0, 'last_propose': 0.0}
+                'reminders': [], 'last_answer': 0.0, 'last_propose': 0.0}
 
     def _load(self):
         st = self._blank()
@@ -339,18 +334,31 @@ class WiseOne:
                 choices = [('go', 'Odpal mimo to')] + ([('sonnet', 'Na Sonnecie')] if other else []) + \
                           [('tomorrow', 'Jutro'), ('cancel', 'Anuluj')]
                 return self._q(key, s['at'], 'start', 'Limit prawie zużyty',
-                               f'Pora na #{s["id"]} „{s["title"]}” ({label}), ale tydzień jest zużyty w {pct:.0f}%.',
+                               f'Pora na {named(s)} ({label}), ale tydzień jest zużyty w {pct:.0f}%.',
                                choices, task=s['id'])
             if s.get('ask'):
                 return self._q(key, s['at'], 'start', 'Start przerwany',
-                               f'Odpalałam #{s["id"]} „{s["title"]}” ({label}), gdy dashboard się zamknął. '
+                               f'Odpalałam {named(s)} ({label}), gdy dashboard się zamknął. '
                                'Sprawdź w T3, czy wątek jest. Odpalić jeszcze raz?',
                                [('go', 'Odpal'), ('cancel', 'Anuluj')], task=s['id'])
             if now - s['at'] > late:
                 return self._q(key, s['at'], 'start', 'Spóźniony start',
-                               f'Miałam odpalić #{s["id"]} „{s["title"]}” ({label}) {fmt_when(s["at"], now)}. Teraz?',
+                               f'Miałam odpalić {named(s)} ({label}) {fmt_when(s["at"], now)}. Teraz?',
                                [('go', 'Odpal'), ('tomorrow', 'Jutro'), ('cancel', 'Anuluj')], task=s['id'])
         return None
+
+    def _reminder(self, now):
+        """The reminder whose time has come, as the question on screen: in place of one of hers, never of a
+        conversation (it waits those few minutes)."""
+        if self.current is not None and self.current['kind'] in ('talk', 'remind'):
+            return None
+        due = min((m for m in self.st['reminders'] if m['at'] <= now), key=lambda m: m['at'], default=None)
+        if due is None:
+            return None
+        late = f'Miałam przypomnieć {fmt_when(due["at"], now)}:\n' if now - due['at'] > actions.LATE else ''
+        self.current, self.shown_at = self._q(f'remind:{due["id"]}', due['at'], 'remind', 'Przypomnienie', late + due['text'], [
+            ('ok', 'OK'), ('in:600', 'Za 10 minut'), ('in:3600', 'Za godzinę')], remind=due['id']), now
+        return self.current
 
     def _here(self, path, name=None):
         return self.front is not None and context.same_project((self.t3 or {}).get('here'), path, name)
@@ -468,6 +476,8 @@ class WiseOne:
         if q['kind'] == 't3':
             return any(f't3:{it["id"]}' == q['key'] and it.get('run') == q['sig']
                        for it in (self.t3 or {}).get('items') or ())
+        if q['kind'] == 'remind':
+            return any(m['id'] == q['remind'] and m['at'] == q['sig'] for m in self.st['reminders'])
         if q['kind'] == 'due':
             return any(d['id'] == q.get('task') for d in (self.vik or {}).get('due') or ())
         if q['kind'] == 'start':
@@ -483,15 +493,22 @@ class WiseOne:
 
     def owner_question(self, now=None):
         """What the owner asked for himself, while it stands, else None: a test question (`wise-one
-        --ask-test`) or a conversation. During a game the others wait, these show anyway."""
+        --ask-test`), a conversation or a reminder. During a game the others wait, these show anyway."""
         now = self.clock() if now is None else now
         with self.lock:
+            self.reload_if_changed()
             q = self.current
             if q is not None and q['kind'] == 'talk':
                 if self._talk_stands(q, now):
                     return q
                 self.current = None
-                return None
+            elif q is not None and q['kind'] == 'remind':
+                if self._still_valid(q, now):
+                    return q
+                self.current = None
+            q = self._reminder(now) or self.current
+            if q is not None and q['kind'] == 'remind':
+                return q
             if q is None or q['kind'] != 'test' or now - self.shown_at > float(self.sec.get('ask_timeout_min', 10)) * 60:
                 return None
             return q
@@ -510,12 +527,17 @@ class WiseOne:
                     self.current = None
                 elif not self._still_valid(q, now):
                     self.current = None
-                elif now - self.shown_at > float(self.sec.get('ask_timeout_min', 10)) * 60 and q['kind'] != 'note':
+                elif q['kind'] not in ('note', 'remind') and self._reminder(now):
+                    return self.current  # the question it took the place of comes back later
+                elif (now - self.shown_at > float(self.sec.get('ask_timeout_min', 10)) * 60
+                      and q['kind'] not in ('note', 'remind')):
                     self.hush(q['key'], q['sig'], now + 3600)  # unanswered: back in an hour, the others get a turn
                     self.current = None
                     self.save()
                 else:
                     return q
+            if self._reminder(now):  # asked for by the owner: no quiet hours and no pause for it
+                return self.current
             if in_quiet(now, self.sec.get('quiet_hours', [23, 8])):
                 return None
             if now - self.st['last_answer'] < float(self.sec.get('ask_every', 90)):
@@ -532,6 +554,7 @@ class WiseOne:
         """A test question (`wise-one --ask-test`) now, in place of whatever is on screen."""
         now = self.clock() if now is None else now
         with self.lock:
+            self._let_go('replaced', now)
             self.current = self._q('test', now, 'test', 'Test', text, [('ok', 'OK'), ('later', 'Później')])
             self.shown_at = now
 
@@ -550,12 +573,14 @@ class WiseOne:
                 self._think(text, now)
         return True
 
-    def _talk_q(self, text, body, choices, now, **extra):
-        head = text if len(text) <= 160 else text[:159].rstrip() + '…'
-        self.current, self.shown_at = self._q('talk', now, 'talk', f'Ty: {head}', body, choices, **extra), now
+    def _talk_q(self, text, body, choices, now, head=None, **extra):
+        """A bubble of the conversation; its head is what the owner said, unless one is given."""
+        head = head or 'Ty: ' + (text if len(text) <= 160 else text[:159].rstrip() + '…')
+        self.current, self.shown_at = self._q('talk', now, 'talk', head, body, choices, **extra), now
 
     def _think(self, text, now):
         """The sentence in the bubble and the answer asked for in a thread (talk.py: one `claude -p` call)."""
+        self._let_go('replaced', now)
         self.talk_seq += 1
         seq = self.talk_seq
         self.talking = text
@@ -574,8 +599,7 @@ class WiseOne:
                 if self.heard:  # the owner went on: the answer is in her journal, the next one covers both
                     self._think(self.heard.pop(0), t)
                 elif r.get('text'):  # note: what the answer changed in her memory (talk.memo), shown under it
-                    self._talk_q(text, r['text'], [('reply', 'Odpowiedz'), ('ok', 'OK')], t, mood=r.get('mood'),
-                                 **({'note': r['note']} if r.get('note') else {}))
+                    self._answered(text, r, t)
                 else:
                     self._talk_q(text, f'Nie mogę teraz odpowiedzieć: {r.get("error") or "brak odpowiedzi"}.',
                                  [('reply', 'Jeszcze raz'), ('ok', 'OK')], t, mood='worried')
@@ -585,15 +609,199 @@ class WiseOne:
         self.spawn(work)
 
     def _talk_stands(self, q, now):
-        """Her answer stays for talk_show_min minutes; the sentence she is thinking about, until the answer
-        comes (a call that never returns is given up on a minute after its own time limit)."""
+        """Her answer stays for talk_show_min minutes, with a proposal under it as long (then it is let go);
+        the sentence she is thinking about, until the answer comes (a call that never returns is given up on
+        a minute after its own time limit)."""
+        if q.get('doing'):  # under way after a "Tak": what comes of it later is told by a note
+            return now - self.shown_at <= 240
         if not q.get('wait'):
-            return now - self.shown_at <= float(self.sec.get('talk_show_min', 3)) * 60
+            if now - self.shown_at <= q.get('show', float(self.sec.get('talk_show_min', 3)) * 60):
+                return True
+            self._let_go('expired', now)
+            return False
         if now - self.shown_at <= float(self.sec.get('talk_timeout', 90)) + 60:
             return True
         self.talk_seq += 1  # its answer, should it still come, is dropped
         self.talking, self.heard = None, []
         return False
+
+    # -- doing what the owner asked for ----------------------------------------------------------------
+    def _repos(self):
+        """{name: path} of the repos an order can go to: the clones in repos_dir (not the worktrees beside
+        them, which belong to a session) and the ones the config names."""
+        extra = {str(k).lower() for k in self.sec.get('repos') or {}}
+        index = vikunja.repo_index(self.sec.get('repos_dir'), self.sec.get('repos'), self.sec.get('skip_repos'))
+        return {(k if k in extra else os.path.basename(p)): p for k, p in sorted(index.items())
+                if k in extra or os.path.isdir(os.path.join(p, '.git'))}
+
+    def _projects(self):
+        return (self.vik or {}).get('projects') or {}
+
+    def can(self):
+        """The kinds of action she may propose right now: [wise_one] talk_actions, a task only once the names
+        of Vikunja's projects are known, a thread only with a repo to start it in."""
+        on = [k for k in actions.KINDS if k in (self.sec.get('talk_actions', actions.KINDS) or ())]
+        return [k for k in on if k == 'remind' or (self._projects() if k == 'task' else self._repos())]
+
+    def choices(self, now):
+        """What the model needs for a proposal: the names it may use, and what became of the last ones."""
+        out, on = [], self.can()
+        if 'task' in on:
+            out.append('Projekty w Vikunji: ' + ', '.join(list(self._projects())[:60]) + '.')
+        if 'thread' in on:
+            out.append('Repozytoria na tym komputerze: ' + ', '.join(list(self._repos())[:60]) + '.')
+        return out + actions.lines(self.journal, now)
+
+    def _trace(self, what, aid, now, **fields):
+        """A line in the journal of actions; False when it could not be written."""
+        try:
+            self.journal.add(what, aid, now, **fields)
+            return True
+        except OSError as e:
+            self.error = f'actions: {type(e).__name__}: {e}'[:160]
+            return False
+
+    def _let_go(self, how, now):
+        """The proposal on screen is not going to be clicked any more."""
+        q = self.current
+        if q is not None and q.get('action'):
+            self._trace(how, q['aid'], now, kind=q['action']['kind'])
+
+    def _answered(self, said, r, now):
+        """Her answer in the bubble, with what she proposes under it, or why that cannot be done."""
+        note, a, why, aid = r.get('note'), None, None, f'{int(now)}-{self.seq + 1}'
+        if r.get('action'):
+            a, why = actions.check(r['action'], now, self.can(), self._projects(), self._repos(),
+                                   self.sec.get('task_project', 'Inbox'))
+            if why:
+                self._trace('refused', aid, now, kind=str(r['action'].get('kind'))[:20], why=why,
+                            text=actions.clean(r['action'].get('text'), actions.TEXT_MAX))
+        if a and not self._trace('proposed', aid, now, kind=a['kind'], text=a['text'],
+                                 **{k: a[k] for k in ('more', 'project', 'repo', 'model') if a.get(k)},
+                                 **({'due': a['at']} if 'at' in a else {})):
+            a, why = None, 'nie mogę zapisać dziennika'
+        if why:
+            note = '\n'.join(x for x in (note, f'Tego nie zrobię: {why}.') if x)
+        if a:
+            self._offer(said, r['text'], a, aid, now, mood=r.get('mood'), note=note)
+        else:
+            self._talk_q(said, r['text'], [('reply', 'Odpowiedz'), ('ok', 'OK')], now, mood=r.get('mood'),
+                         **({'note': note} if note else {}))
+
+    def _offer(self, said, text, a, aid, now, mood=None, note=None):
+        """Her answer with the proposal under it, in the dashboard's own words, and the buttons that decide."""
+        choices, label, warn = [('yes', 'Tak'), ('no', 'Nie')], '', ''
+        if a['kind'] == 'thread':
+            other = 'sonnet' if a['model'] == 'opus' else 'opus'
+            choices.append((f'model:{other}', f'{self.models[other]["label"]} zamiast'))
+            label, pct = self.models[a['model']]['label'], limit_pct(self.limits, a['model'])
+            if pct is not None and pct >= float(self.sec.get('limit_gate', 90)):
+                warn = f'Uwaga: limit tygodnia jest zużyty w {pct:.0f}%.'
+        self._talk_q(said, text, choices + [('reply', 'Odpowiedz')], now, action=a, aid=aid, said=said,
+                     plan=actions.details(a, now, label, warn), **{k: v for k, v in (('mood', mood), ('note', note)) if v})
+
+    def _decide(self, q, choice, now):
+        """The owner's click on a proposal."""
+        a, aid = q['action'], q['aid']
+        if choice.startswith('model:') and a['kind'] == 'thread' and choice[6:] in self.models:
+            self._trace('model', aid, now, kind=a['kind'], model=choice[6:])
+            self._offer(q['said'], q['text'], dict(a, model=choice[6:]), aid, now, note=q.get('note'))
+        elif choice == 'yes':
+            if self._trace('yes', aid, now, kind=a['kind'], text=a['text'], **({'model': a['model']} if 'model' in a else {})):
+                {'remind': self._do_remind, 'task': self._do_task, 'thread': self._do_thread}[a['kind']](a, aid, now)
+            else:
+                self._told(a['kind'], 'Nie zrobiłam tego: nie mogę zapisać dziennika.', now, ok=False)
+        else:
+            self._trace('no', aid, now, kind=a['kind'])
+
+    def _told(self, kind, text, now, ok=True, link=None):
+        """What came of a "Tak", in the bubble: a success for a moment, trouble as long as an answer."""
+        choices = ([('open', 'Otwórz')] if link else []) + [('ok', 'OK')]
+        self._talk_q('', text, choices, now, head=actions.NAMES[kind], mood='happy' if ok else 'worried', link=link,
+                     **({'show': 30} if ok else {}))
+
+    def _finish(self, aid, kind, ok, text, link=None, **fields):
+        """An action that took a while is over: written down, and said where the owner waits for it -- or as
+        a note, when the bubble went on to something else."""
+        now = self.clock()
+        if not self._trace('done' if ok else 'failed', aid, now, kind=kind, **fields):
+            text += NO_TRACE
+        if self.current is not None and self.current.get('doing') == aid:
+            self._told(kind, text, now, ok, link)
+        else:
+            self.st['notes'].append({'at': now, 'head': actions.NAMES[kind], 'text': text, 'link': link or ''})
+            self.save()
+
+    def _wait_for(self, aid, kind, text, now):
+        self._talk_q('', text, [], now, head=actions.NAMES[kind], wait=True, doing=aid)
+
+    def _do_remind(self, a, aid, now):
+        entry = {'id': aid, 'text': a['text'], 'at': a['at'], 'set': now}
+        full = len(self.st['reminders']) >= MAX_REMINDERS
+        if not full:
+            self.st['reminders'].append(entry)
+        if full or not self.save():  # only in memory it would be gone with the next restart: not kept then
+            self.st['reminders'] = [m for m in self.st['reminders'] if m is not entry]
+            why = f'czeka już {MAX_REMINDERS} przypomnień' if full else 'nie mogę zapisać stanu'
+            self._trace('failed', aid, now, kind='remind', error=why)
+            self._told('remind', f'Nie zapisałam przypomnienia: {why}.', now, ok=False)
+            return
+        traced = self._trace('done', aid, now, kind='remind')
+        self._told('remind', f'Zapisane. Przypomnę {actions.when_exactly(a["at"], now)}.' + ('' if traced else NO_TRACE), now)
+
+    def _do_task(self, a, aid, now):
+        self._wait_for(aid, 'task', 'Dodaję do Vikunji…', now)
+
+        def work():
+            try:
+                r = self.tasker(a)
+            except Exception as e:  # noqa: BLE001 -- the request may have gone out before it broke
+                r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
+            with self.lock:
+                self.reload_if_changed()
+                if r.get('id'):
+                    self._finish(aid, 'task', True, f'Dodane: #{r["id"]} „{a["text"]}” ({a["project"]}).', r.get('link'),
+                                 task=r['id'])
+                else:
+                    self._finish(aid, 'task', False, f'Nie udało się dodać „{a["text"]}”: {r.get("error")}.'
+                                 + (' Zadanie mogło jednak powstać: sprawdź w Vikunji, zanim dodasz je drugi raz.'
+                                    if r.get('unsure') else ''), error=r.get('error'))
+            self.log(f'piwnica-dashboard: wise one task: {"#" + str(r["id"]) if r.get("id") else r.get("error")}')
+            if self.on_change:
+                self.on_change()
+
+        self.spawn(work)
+
+    def _do_thread(self, a, aid, now):
+        """A start like the ones for Vikunja's tasks, only that its "go" is this click."""
+        tid = f'polecenie-{time.strftime("%Y%m%d-%H%M%S", time.localtime(now))}'
+        at = max(a.get('at', now), now)
+        self._schedule({'id': tid, 'title': a['text'], 'repo': a['repo'], 'path': a['path']}, a['model'], '', at, now,
+                       order=a['more'], aid=aid)
+        if at > now:
+            if self.save():
+                self._told('thread', f'Zaplanowane: „{a["text"]}” ruszy {actions.when_exactly(at, now)}.', now)
+            else:
+                self.st['scheduled'] = [s for s in self.st['scheduled'] if s['id'] != tid]
+                self._trace('failed', aid, now, kind='thread', error='state')
+                self._told('thread', 'Nie zaplanowałam tego: nie mogę zapisać stanu.', now, ok=False)
+            return
+        self._set_go(tid)
+        self._wait_for(aid, 'thread', 'Odpalam wątek…', now)
+        self._start_due(now, only=tid)
+        if any(s['id'] == tid and not s.get('starting') for s in self.st['scheduled']):  # its mark could not be written
+            self.st['scheduled'] = [s for s in self.st['scheduled'] if s['id'] != tid]
+            self._finish(aid, 'thread', False, f'Nie odpaliłam „{a["text"]}”: nie mogę zapisać stanu.', error='state')
+
+    def recover(self, now=None):
+        """The dashboard has started: a task it was adding when it stopped may be in Vikunja or not."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            for aid, text in self.journal.cut_short():
+                if self._trace('unknown', aid, now, kind='task'):
+                    self.st['notes'].append({'at': now, 'head': actions.NAMES['task'], 'text':
+                                             f'Dodawałam „{text}”, gdy dashboard się zamknął. Sprawdź w Vikunji, czy jest.'})
+                    self.save()
 
     # -- answers -----------------------------------------------------------------------------------
     def answer(self, qid, choice, now=None):
@@ -601,6 +809,7 @@ class WiseOne:
         [('talk', None)] (the box to write to her in)."""
         now = self.clock() if now is None else now
         with self.lock:
+            self.reload_if_changed()  # what `wise-one --cancel` dropped a moment ago does not come back with the save
             q = self.current
             if q is None or q['id'] != qid:
                 return []
@@ -619,10 +828,19 @@ class WiseOne:
             self.log(f'piwnica-dashboard: wise one test answered: {choice}')
             return []
         if kind == 'talk':
-            if choice != 'reply':
-                return []
-            self.current, self.shown_at = q, now  # her answer stays in sight while the owner writes back
-            return [('talk', None)]
+            if choice == 'reply':
+                self.current, self.shown_at = q, now  # her answer stays in sight while the owner writes back
+                return [('talk', None)]
+            if q.get('action'):
+                self._decide(q, choice, now)
+            return [('open', q['link'])] if choice == 'open' and q.get('link') else []
+        if kind == 'remind':
+            for m in self.st['reminders']:
+                if m['id'] == q['remind'] and choice.startswith('in:'):
+                    m['at'] = now + int(choice[3:])
+            if not choice.startswith('in:'):
+                self.st['reminders'] = [m for m in self.st['reminders'] if m['id'] != q['remind']]
+            return []
         if kind == 'note':
             for n in self.st['notes']:
                 if f'note:{n["at"]}' == key:
@@ -673,13 +891,13 @@ class WiseOne:
                         s['model'] = 'sonnet'
                 self._set_go(q['task'])
             elif choice == 'cancel':
-                self.st['scheduled'] = [s for s in self.st['scheduled'] if s['id'] != q['task']]
+                self._drop_starts([s for s in self.st['scheduled'] if s['id'] == q['task']], now)
         return []
 
     # -- starts --------------------------------------------------------------------------------------
-    def _schedule(self, c, model, reason, at, now):
+    def _schedule(self, c, model, reason, at, now, **extra):
         self.st['scheduled'] = [s for s in self.st['scheduled'] if s['id'] != c['id']]
-        self.st['scheduled'].append({'id': c['id'], 'title': c['title'], 'repo': c['repo'], 'path': c['path'],
+        self.st['scheduled'].append({**extra, 'id': c['id'], 'title': c['title'], 'repo': c['repo'], 'path': c['path'],
                                      'model': model if model in self.models else 'sonnet', 'reason': reason,
                                      'at': max(at, now), 'created': now})
 
@@ -695,18 +913,30 @@ class WiseOne:
                 s['go'] = True
 
     def cancel(self, tid):
+        """Drops the scheduled start or the reminder with this id (a number is a Vikunja task)."""
         with self.lock:
-            before = len(self.st['scheduled'])
-            self.st['scheduled'] = [s for s in self.st['scheduled'] if s['id'] != tid]
+            starts = [s for s in self.st['scheduled'] if str(s['id']) == str(tid)]
+            left = [m for m in self.st['reminders'] if m['id'] != str(tid)]
+            found = bool(starts) or len(left) < len(self.st['reminders'])
+            self.st['reminders'] = left
+            self._drop_starts(starts, self.clock())
             self.save()
-            return before != len(self.st['scheduled'])
+            return found
 
-    def _start_due(self, now):
-        """Starts every scheduled task whose time has come and that needs no question (or got its 'go')."""
+    def _drop_starts(self, starts, now):
+        """These starts are off; an order's is also written down as the "no" it now is."""
+        self.st['scheduled'] = [s for s in self.st['scheduled'] if s not in starts]
+        for s in starts:
+            if s.get('order'):
+                self._trace('no', s.get('aid') or '?', now, kind='thread')
+
+    def _start_due(self, now, only=None):
+        """Starts every scheduled task whose time has come and that needs no question (or got its 'go');
+        `only`: just the one with this id."""
         gate = float(self.sec.get('limit_gate', 90))
         late = float(self.sec.get('late_minutes', 20)) * 60
         for s in list(self.st['scheduled']):
-            if s['at'] > now or s.get('starting'):
+            if s['at'] > now or s.get('starting') or (only is not None and s['id'] != only):
                 continue
             pct = limit_pct(self.limits, s['model'])
             if not s.get('go') and ((pct is not None and pct >= gate) or now - s['at'] > late or s.get('ask')):
@@ -724,6 +954,7 @@ class WiseOne:
                 except Exception as e:  # noqa: BLE001 -- reported like any failed start
                     r = {'error': f'{type(e).__name__}: {e}'[:160]}
                 with self.lock:
+                    self.reload_if_changed()  # before the mark below goes: this start is still under way for _load()
                     self.launching.discard(s['id'])
                     self.st['scheduled'] = [x for x in self.st['scheduled'] if x['id'] != s['id']]
                     t = self.clock()
@@ -731,14 +962,23 @@ class WiseOne:
                         env_link = (self.t3 or {}).get('link_base')
                         link = f'{env_link}/{r["thread"]}' if env_link else ''
                         self.st['launched'].append({'task': s['id'], 'thread': r['thread'], 'model': spec['model'], 'at': t})
-                        self.st['notes'].append({'at': t, 'head': 'Ruszyło', 'link': link,
-                                                 'text': f'#{s["id"]} „{s["title"]}” robi {spec["label"]} w T3 Code.'})
+                        text = f'{named(s)} robi {spec["label"]} w T3 Code.'
+                        if s.get('order'):
+                            self._finish(s.get('aid') or '?', 'thread', True, text, link, thread=r['thread'])
+                        else:
+                            self.st['notes'].append({'at': t, 'head': 'Ruszyło', 'link': link, 'text': text})
                     else:
                         self.error = f'start #{s["id"]}: {r.get("error")}'
-                        self.st['notes'].append({'at': t, 'head': 'Nie ruszyło',
-                                                 'text': f'Nie udało się odpalić #{s["id"]}: {r.get("error")}'[:200]})
+                        if s.get('order'):
+                            self._finish(s.get('aid') or '?', 'thread', False,
+                                         f'Nie udało się odpalić {named(s)}: {r.get("error")}'[:300], error=r.get('error'))
+                        else:
+                            self.st['notes'].append({'at': t, 'head': 'Nie ruszyło',
+                                                     'text': f'Nie udało się odpalić #{s["id"]}: {r.get("error")}'[:200]})
                     self.save()
                 self.log(f'piwnica-dashboard: wise one start #{s["id"]} on {spec["model"]}: {r}')
+                if s.get('order') and self.on_change:
+                    self.on_change()
 
             self.spawn(work)
 

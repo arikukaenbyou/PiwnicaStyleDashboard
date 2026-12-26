@@ -141,9 +141,10 @@ def parse_answer(msg):
 
 def ask_js(q):
     """JS showing question q (wise_one.WiseOne.step()) in the bubble. 'kind' picks the look (a
-    conversation shows what the owner said as its head), 'wait' = she is still thinking, 'note' = what
-    her answer changed in her memory, shown under it."""
-    slim = {k: q.get(k) for k in ('id', 'head', 'text', 'choices', 'kind', 'wait', 'note')}
+    conversation shows what the owner said as its head), 'wait' = she is still thinking, 'plan' = what "Tak"
+    would do (its button works once all of it was in sight), 'note' = what her answer changed in her memory,
+    shown under it."""
+    slim = {k: q.get(k) for k in ('id', 'head', 'text', 'choices', 'kind', 'wait', 'plan', 'note')}
     return f'bubble.ask({json.dumps(slim, ensure_ascii=False)})'
 
 
