@@ -38,7 +38,7 @@ DEFAULTS = {
                'zoom': 1.0, 'eyes': 0.2, 'reach': 700, 'fade': 0.0, 'idle_skip': [],
                'acts': ['gesture', 'emote', 'dance', 'idle'], 'act_every': [20, 60], 'act_skip': [],
                'act_catalog': '', 'act_log': False, 'holdout_hide': [], 'under_panels': False, 'bubble': 'auto',
-               'in_games': False},
+               'talk_box': 'auto', 'in_games': False},
     'wise_one': {'enabled': False, 't3_home': '~/.t3', 't3': 't3', 't3_interval': 30,
                  't3_ask': ['question', 'plan', 'failed', 'finished'],
                  'vikunja_url': '', 'token_file': '~/.config/piwnica-dashboard/vikunja.token', 'vikunja_interval': 300,
@@ -47,7 +47,10 @@ DEFAULTS = {
                  'claude': 'claude', 'triage_model': 'claude-sonnet-5-6', 'triage_daily': 10,
                  'slots': ['teraz', '20:00', 'jutro 9:00'], 'models': {}, 'limit_gate': 90, 'late_minutes': 20,
                  'quiet_hours': [23, 8], 'in_games': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
-                 'propose_every_h': 3, 'skip_task_h': 24, 'context': True},
+                 'propose_every_h': 3, 'skip_task_h': 24, 'context': True,
+                 'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
+                 'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
+                 'talk_daily': 200, 'moods': {}},
 }
 
 TEMPLATE = """\
@@ -260,6 +263,9 @@ holdout_hide = []
 under_panels = false
 # [x, y, width] of the speech bubble ([wise_one]) in the character's window, or "auto" (top, centred).
 bubble = "auto"
+# [x, y, width] of the box to write to her in (`piwnica-dashboard talk`), in the character's window, or "auto"
+# (as wide as the bubble, under her chin).
+talk_box = "auto"
 
 [anvil]
 # A hammer strike with sparks on the dashboard monitor when a task gets closed in Vikunja (by anyone;
@@ -320,6 +326,30 @@ propose_every_h = 3
 # first, and a short sentence says what she noticed (a game, that project, threads at work, the program in
 # front -- its name only, never the window title).
 context = true
+# Talking to her: `piwnica-dashboard talk` opens a box to write in (bind it to a key), `piwnica-dashboard talk
+# <words>` sends the words straight away. A short `claude -p` call (no MCP servers, no settings) answers in the
+# bubble with a face or a gesture that fits. She is told what the dashboard knows -- the time, T3 Code, Vikunja,
+# the Claude limits, the panels, the name of the program in front -- and keeps the conversation in
+# ~/.local/state/piwnica-dashboard/ (wise-one-talk.jsonl, wise-one-memory.json). false = she only asks.
+talk = true
+# Who she is: a text file with her persona, used as the system prompt. "" = a plain, friendly helper.
+persona_file = ""
+# The model, and the lighter one used once the week's Claude limit for it is at limit_gate ("" = never).
+talk_model = "claude-sonnet-5-6"
+talk_fallback = "claude-haiku-5-5"
+# Tools she may use to look something up: [] = none, or "WebSearch" and "WebFetch" (they only read the web;
+# an answer that needs them takes longer). Nothing else is accepted here. A page she reads is then in the
+# same call as what she knows (the titles of your tasks and threads): [] is the careful choice.
+talk_tools = []
+# Earlier exchanges she is reminded of, minutes an answer stays on screen, the most answers a day.
+talk_history = 8
+talk_show_min = 3
+talk_daily = 200
+# The face and the gesture that go with the mood of an answer (neutral, happy, amused, curious, thinking,
+# surprised, worried, sad, proud, shy, annoyed, sleepy, love): names of the model's motions and expressions;
+# the first motion and the first expression it has are played. Unlisted moods keep the built-in names.
+# [wise_one.moods]
+# happy = ["excited_bounce", "sparkle"]
 """
 
 

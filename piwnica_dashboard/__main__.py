@@ -1,4 +1,4 @@
-"""piwnica-dashboard run | detect | screenshot | inventory | updates | wise-one"""
+"""piwnica-dashboard run | detect | screenshot | inventory | updates | wise-one | talk"""
 import argparse
 import os
 import sys
@@ -328,13 +328,74 @@ def cmd_mascot_act(args):
     return 0
 
 
+def vikunja_now(sec):
+    """One look at Vikunja with the [wise_one] settings, in this process: {'due', 'candidates', 'error'}."""
+    from .collect.vikunja import VikunjaCollector
+    return VikunjaCollector(sec['vikunja_url'], sec.get('token_file', ''), repos_dir=sec.get('repos_dir', '~/Projects'),
+                            repos=sec.get('repos') or {}, due_days=sec.get('due_days', 2),
+                            overdue_max_days=sec.get('overdue_max_days', 30), candidates=sec.get('candidates', 5),
+                            skip_repos=sec.get('skip_repos') or (), background=False).sample()
+
+
+def cmd_talk(args, cfg):
+    """Write to the character: a box on screen, or the words given. --here answers in this terminal,
+    --memory shows what she keeps, --forget drops one of the remembered things."""
+    import time
+
+    from . import health, talk, wise_one
+    sec = cfg.get('wise_one') or {}
+    memory = talk.Memory()
+    if args.forget is not None:
+        _added, gone = memory.learn(forget=[args.forget])
+        print(f'forgotten: {gone[0]}' if gone else f'nothing is remembered under number {args.forget}')
+        return 0 if gone else 1
+    if args.memory:
+        now = time.time()
+        notes, past = memory.notes(), memory.all()
+        print(f'remembered ({len(notes)}, {talk.notes_path()}):')
+        for i, n in enumerate(notes, 1):
+            print(f'  {i:>2}. {n["text"]}')
+        print(f'exchanges ({len(past)}, {talk.log_path()}), the last ones:')
+        for e in past[-10:]:
+            print(f'  {wise_one.fmt_when(e.get("at") or now, now)}  [{e.get("mood") or "?"}]\n'
+                  f'    you: {e["you"]}\n    she: {e["she"]}')
+        return 0
+    words = ' '.join(args.words).strip()
+    if args.here:
+        if not words:
+            print('piwnica-dashboard: talk --here needs the words to say', file=sys.stderr)
+            return 2
+        from .collect import t3code
+        w = wise_one.WiseOne(sec, log=lambda s: None)
+        w.feed(t3=t3code.waiting(sec.get('t3_home', '~/.t3')), vik=vikunja_now(sec) if sec.get('vikunja_url') else None)
+        r = talk.Talker.for_wise(sec, w, log=lambda s: None).answer(words)
+        if not r['text']:
+            print(f'piwnica-dashboard: no answer: {r["error"]}', file=sys.stderr)
+            return 1
+        print(f'[{r["mood"]}] {r["text"]}')
+        return 0
+    if not sec.get('enabled') or not sec.get('talk', True):
+        print('piwnica-dashboard: talking is off ([wise_one] enabled and talk); `talk --here <words>` answers in the '
+              'terminal', file=sys.stderr)
+        return 1
+    if not os.path.exists(health.default_path()):
+        print('piwnica-dashboard: the dashboard is not running, nobody would answer; `talk --here <words>` answers '
+              'in the terminal', file=sys.stderr)
+        return 1
+    if words:
+        talk.request_say(words)
+        print(f'piwnica-dashboard: said to the running character ({talk.say_dir()})')
+        return 0
+    from . import talkbox
+    return talkbox.run(cfg)
+
+
 def cmd_wise_one(args, cfg):
     """What Wise One would ask about, the triage verdicts and the scheduled starts; --ask-test, --cancel, --triage."""
     import time
 
     from . import wise_one
     from .collect import t3code
-    from .collect.vikunja import VikunjaCollector
     sec = cfg.get('wise_one') or {}
     if args.ask_test is not None:
         wise_one.request_test(args.ask_test or 'Test dymka: klik w przycisk trafia do logu dashboardu.')
@@ -356,10 +417,7 @@ def cmd_wise_one(args, cfg):
     if not sec.get('vikunja_url'):
         print('Vikunja: off ([wise_one] vikunja_url)')
     else:
-        vik = VikunjaCollector(sec['vikunja_url'], sec.get('token_file', ''), repos_dir=sec.get('repos_dir', '~/Projects'),
-                               repos=sec.get('repos') or {}, due_days=sec.get('due_days', 2),
-                               overdue_max_days=sec.get('overdue_max_days', 30), candidates=sec.get('candidates', 5),
-                               skip_repos=sec.get('skip_repos') or (), background=False).sample()
+        vik = vikunja_now(sec)
         if vik.get('error'):
             print(f'Vikunja: {vik["error"]}')
         for d in vik['due']:
@@ -425,6 +483,12 @@ def main(argv=None):
     wo.add_argument('--ask-test', nargs='?', const='', metavar='TEXT', help='show a test question in the running bubble')
     wo.add_argument('--cancel', type=int, metavar='TASK', help='cancel the scheduled start of a Vikunja task')
     wo.add_argument('--triage', action='store_true', help='judge the candidates without a verdict now (claude -p)')
+    tk = sub.add_parser('talk', help='write to the character: a box on screen, or the words given here')
+    tk.add_argument('words', nargs='*', help='what to say; without words a box to type in opens')
+    tk.add_argument('--here', action='store_true', help='answer in this terminal instead of the bubble')
+    tk.add_argument('--memory', action='store_true',
+                    help='what she keeps: the remembered things and the last exchanges')
+    tk.add_argument('--forget', type=int, metavar='N', help='drop remembered thing number N (see --memory)')
     sc = sub.add_parser('screenshot', help='render one frame to a PNG (no window needed)')
     sc.add_argument('out')
     sc.add_argument('--size', default='1200x1920')
@@ -453,6 +517,8 @@ def main(argv=None):
         return cmd_mascot_act(args)
     if args.cmd == 'wise-one':
         return cmd_wise_one(args, cfg)
+    if args.cmd == 'talk':
+        return cmd_talk(args, cfg)
     if args.cmd in ('mascot-holdout', 'mascot-acts'):
         return cmd_mascot(args, cfg)
     try:

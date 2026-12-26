@@ -15,8 +15,16 @@
     transform: rotate(45deg); }
   #bubble .head { color: #00ff66; font-weight: bold; font-size: 13px; letter-spacing: 0.04em;
     text-transform: uppercase; margin-bottom: 6px; }
-  #bubble .text { white-space: pre-wrap; word-break: break-word; }
+  /* eight lines at most, a longer text scrolls: the bubble stays over her head, off her face */
+  #bubble .text { white-space: pre-wrap; word-break: break-word; max-height: 164px; overflow-y: auto; }
+  #bubble .text::-webkit-scrollbar { width: 6px; }
+  #bubble .text::-webkit-scrollbar-thumb { background: #1a4d1a; border-radius: 3px; }
   #bubble .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  #bubble .choices:empty { display: none; }
+  /* a conversation: the head is what the owner said, the text her answer ("…" while she thinks) */
+  #bubble[data-kind="talk"] .head { color: #6fae7f; font-weight: normal; letter-spacing: 0; text-transform: none; }
+  #bubble.wait .text { animation: wait 0.9s ease-in-out infinite alternate; }
+  @keyframes wait { from { opacity: 0.3; } to { opacity: 1; } }
   #bubble button { font: inherit; font-size: 14px; color: #d7fce1; background: #101a12; cursor: pointer;
     border: 1px solid #1a4d1a; border-radius: 6px; padding: 5px 11px; }
   #bubble button:first-child { border-color: #00ff66; color: #00ff66; }
@@ -58,6 +66,8 @@ window.bubble = (() => {
       cur = q;
       const w = Math.min(B.w, C.width - 16);
       Object.assign(el.style, { width: `${w}px`, left: `${B.x ?? Math.round((C.width - w) / 2)}px`, top: `${B.y}px` });
+      el.dataset.kind = q.kind || '';
+      el.classList.toggle('wait', !!q.wait);
       el.querySelector('.head').textContent = q.head || '';
       el.querySelector('.text').textContent = q.text || '';
       const box = el.querySelector('.choices');
