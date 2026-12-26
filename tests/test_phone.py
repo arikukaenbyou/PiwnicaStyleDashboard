@@ -1,12 +1,14 @@
 """phone.py: who gets in, what the phone may ask, what of it reaches the talker. The server listens on a free
 port of the loopback; no model is called."""
 import contextlib
+import http.client
 import io
 import json
 import os
 import re
 import stat
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -147,6 +149,14 @@ class TestServer(Served):
         self.assertEqual(len(self.http('/wise-one/talk', {'said': 'Opowiedz.'})[1]['text']), phone.TEXT_MAX)
         self.assertEqual(len(self.talker.memory.all()[-1]['she']), talk.TEXT_MAX)
 
+    def test_the_end_of_the_connection_is_announced(self):
+        c = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=5)
+        self.addCleanup(c.close)
+        c.request('GET', '/wise-one/status', headers={'Authorization': f'Bearer {self.token}'})
+        r = c.getresponse()
+        r.read()
+        self.assertEqual(r.getheader('Connection'), 'close')
+
     def test_requests_that_make_no_sense(self):
         for doc in ({}, {'said': '  '}, {'said': 5}, [], {'said': 'hej', 'context': {}}, {'said': 'hej', 'model': 'gpt'}):
             self.assertEqual(self.http('/wise-one/talk', doc)[0], 400, doc)
@@ -192,8 +202,17 @@ class TestLife(Served):
             p = phone.Phone(self.sec, None, self.logged.append).start()
             self.assertTrue(up.wait(5))
             thread = next(t for t in threading.enumerate() if t.name == 'wise-one-phone')
+            p.close()  # may well come before the server is there
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+            p = phone.Phone(self.sec, None, self.logged.append).start()
             while p.server is None:
-                pass
+                time.sleep(0.01)
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(f'http://127.0.0.1:{p.server.server_port}/wise-one/status', timeout=5)
+            e.exception.close()
+            self.assertEqual(e.exception.code, 401)
+            thread = next(t for t in threading.enumerate() if t.name == 'wise-one-phone')
             p.close()
             thread.join(5)
         self.assertFalse(thread.is_alive())

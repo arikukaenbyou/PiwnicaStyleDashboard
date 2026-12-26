@@ -232,17 +232,17 @@ class Phone:
         self.log(f'piwnica-dashboard: phone: listening on port {self.server.server_address[1]}'
                  + ('' if read_token(self.sec) else ', no token yet (piwnica-dashboard phone)'))
         with self.server:
-            if not self.closed.is_set():
-                self.server.serve_forever()
+            while not self.closed.is_set():  # not serve_forever(): its shutdown() waits for ever when it comes too early
+                self.server.handle_request()
 
     def close(self):
+        """Waits for nothing: the thread lets go of the port within Server.timeout."""
         self.closed.set()
-        if self.server is not None:
-            self.server.shutdown()
 
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    timeout = 1  # s handle_request() waits for somebody before it looks whether to go on
 
     def __init__(self, address, phone):
         self.phone = phone
@@ -302,5 +302,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Connection', 'close')  # said aloud: OkHttp keeps the connection for its next question otherwise
         self.end_headers()
         self.wfile.write(data)
