@@ -1,24 +1,28 @@
 """Vikunja (the owner's single work queue): tasks whose due date is near or past, and tasks an agent
-session on this machine may pick up -- for Wise One to ask about. Read-only: nothing is ever written
-to Vikunja from here (a thread started for a task claims it itself, with a "biorę:" comment).
+session on this machine may pick up -- for Wise One to ask about. The collectors only read; the one thing
+written to Vikunja from here is a new task, create_task(), after the owner clicked "Tak" on it (actions.py).
+Nothing here changes, closes or deletes a task (a thread started for one claims it itself, with a "biorę:" comment).
 
 A task an agent may take names it in its description: "Kto bierze: sesja w repo <repo> (<host>) …".
 The repo is looked up under [wise_one] repos_dir (or in the repos map); a task meant for another
 host, for the owner, or already taken ("biorę:" without a later "oddaję:") is left out.
 """
 import html
+import http.client
 import os
 import re
+import socket
 import threading
 import time
 import urllib.parse
 
 from .afterlife import iso
-from .poll import Poller, get_json
+from .poll import Poller, get_json, send_json
 
 TAKER = re.compile(r'Kto bierze\s*:?\s*(.{0,240})', re.S | re.I)
 REPO = re.compile(r'sesja\s+w\s+repo\s+([\w.+-]+)(?:\s*\(([^)]*)\))?', re.I)
 MAX_BACKOFF = 3600
+PROJECTS_EVERY = 3600  # s between two looks at the names of the projects
 CLOSED_GAP = 600  # s without a successful look after which what was closed meanwhile is old news
 
 
@@ -104,6 +108,38 @@ def due_items(tasks, now, overdue_max_days=30):
     return out
 
 
+def project_ids(projects):
+    """{name: id} of the projects a task can go to: the first of a name, without the archived ones and
+    without Vikunja's own views, which have ids below zero."""
+    out = {}
+    for p in projects or ():
+        name = ' '.join(str(p.get('title') or '').split())
+        if name and isinstance(p.get('id'), int) and p['id'] > 0 and not p.get('is_archived'):
+            out.setdefault(name, p['id'])
+    return out
+
+
+def create_task(base, tok, project_id, title, text='', send=send_json):
+    """One new task: {'id', 'link'}, or {'error'} -- with 'unsure' when the request went out and no answer
+    came back: the task may be there. `text` is plain; Vikunja keeps HTML, so it goes escaped."""
+    base = (base or '').rstrip('/')
+    if not base or not tok:
+        return {'error': 'no token' if base else 'no vikunja_url'}
+    body = {'title': title, 'description': ''.join(f'<p>{html.escape(row)}</p>' for row in text.splitlines() if row.strip())}
+    try:
+        t = send(f'{base}/api/v1/projects/{int(project_id)}/tasks', headers={'Authorization': f'Bearer {tok}'},
+                 timeout=10, method='PUT', body=body, max_bytes=1 << 20, total=15)
+    except (ConnectionRefusedError, socket.gaierror) as e:  # it never got there
+        return {'error': f'{type(e).__name__}: {e}'[:120]}
+    except (OSError, http.client.HTTPException) as e:
+        said_no = str(e).startswith('HTTP 4')  # a refusal; a gateway's 5xx says nothing about the task
+        return dict({'error': f'{e if str(e).startswith("HTTP ") else f"{type(e).__name__}: {e}"}'[:120]},
+                    **({} if said_no else {'unsure': True}))
+    if not isinstance(t, dict) or not isinstance(t.get('id'), int):
+        return {'error': 'no task in the answer', 'unsure': True}
+    return {'id': t['id'], 'link': f'{base}/tasks/{t["id"]}'}
+
+
 class VikunjaCollector:
     """Polls Vikunja every `interval` s in a background thread; sample() never blocks."""
 
@@ -116,6 +152,7 @@ class VikunjaCollector:
         self.host = host if host is not None else _hostname()
         self.fetch, self.clock = fetch, clock
         self.interval = interval
+        self.projects, self.projects_at = {}, None  # {name: id}, for a task the owner asks Wise One to add
         self.poller = Poller(self._fetch, interval, background=background)
 
     def _get(self, path, tok, **query):
@@ -149,7 +186,18 @@ class VikunjaCollector:
             cands.append({'id': t['id'], 'title': t.get('title') or '?', 'repo': repo, 'path': path,
                           'priority': t.get('priority') or 0, 'updated': t.get('updated') or '',
                           'text': plain(t.get('description'))[:2000]})
-        return {'due': due_items(due, now, self.overdue_max_days), 'candidates': cands, 'error': None}
+        return {'due': due_items(due, now, self.overdue_max_days), 'candidates': cands,
+                'projects': self._projects(tok, now), 'error': None}
+
+    def _projects(self, tok, now):
+        """The names once an hour. Without them she cannot add a task; the rest does not wait for them."""
+        if self.projects_at is None or now - self.projects_at >= PROJECTS_EVERY:
+            try:
+                self.projects = project_ids(self._get('/projects', tok, per_page=200))
+                self.projects_at = now
+            except (OSError, ValueError, AttributeError, http.client.HTTPException):
+                pass  # the last ones known; asked again with the next look
+        return self.projects
 
     def sample(self):
         p = self.poller.poll()

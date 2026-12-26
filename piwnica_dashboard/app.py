@@ -276,6 +276,7 @@ class WiseOneDriver:
             talker = talk.Talker.for_wise(sec, self.wise, panels, log=log)
             self.wise.talker, self.linked = talker.answer, talker.link is not None
             self.wise.on_change = lambda: GLib.idle_add(self.refresh)  # from the answering thread: show it now
+            self.wise.recover()  # an action the last run was cut short in
             GLib.timeout_add(400, steady(self.hear, 'wise one talk'))
         self.t3 = T3Collector(sec.get('t3_home', '~/.t3'), interval=int(sec.get('t3_interval', 30)))
         self.vik = (VikunjaCollector(sec['vikunja_url'], sec.get('token_file', ''), repos_dir=sec.get('repos_dir', '~/Projects'),

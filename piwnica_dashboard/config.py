@@ -50,7 +50,7 @@ DEFAULTS = {
                  'propose_every_h': 3, 'skip_task_h': 24, 'context': True,
                  'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
-                 'talk_daily': 200, 'moods': {},
+                 'talk_daily': 200, 'talk_actions': ['remind', 'task', 'thread'], 'task_project': 'Inbox', 'moods': {},
                  'link_url': '', 'link_token_file': '~/.config/piwnica-dashboard/luneta.token', 'link_timeout': 4},
 }
 
@@ -291,7 +291,8 @@ t3 = "t3"
 # What counts as waiting: "question" (a question or an approval), "plan" (a plan to accept),
 # "failed", "finished" (a finished run you have not opened yet).
 t3_ask = ["question", "plan", "failed", "finished"]
-# Vikunja: "" = off. token_file holds an API token (chmod 600); read-only use.
+# Vikunja: "" = off. token_file holds an API token (chmod 600). It is read; the only thing ever written there is
+# a new task you asked her for and clicked "Tak" on (talk_actions below, needs a token that may create tasks).
 vikunja_url = ""
 token_file = "~/.config/piwnica-dashboard/vikunja.token"
 # Due dates up to this many days ahead; ones overdue for longer than overdue_max_days are left alone.
@@ -346,6 +347,13 @@ talk_tools = []
 talk_history = 8
 talk_show_min = 3
 talk_daily = 200
+# What she may propose to do when you ask for it: "remind" (a reminder in the bubble at a time you name), "task" (a
+# new Vikunja task), "thread" (a T3 Code thread for an order, in a new worktree of a repo in repos_dir). The bubble
+# says exactly what would happen, and it happens only after you click "Tak"; every step is kept in
+# ~/.local/state/piwnica-dashboard/wise-one-actions.jsonl. [] = she only talks.
+talk_actions = ["remind", "task", "thread"]
+# The Vikunja project for a new task that fits none of the others.
+task_project = "Inbox"
 # One memory for the desktop and for where else she talks to you: the address of a server that keeps it
 # (the one in [afterlife] base_url; the route and the fields are in docs/CONTRACT.md) and the file with your device
 # token for it. Before an answer she asks it for what it knows about the two of you (lessons, summaries, the last

@@ -309,7 +309,7 @@ class TestBubble(unittest.TestCase):
         q = {'id': 'talk#2', 'kind': 'talk', 'head': 'Ty: hej', 'text': '…', 'choices': [], 'wait': True, 'mood': 'happy'}
         sent = json.loads(mascot.ask_js(q)[len('bubble.ask('):-1])
         self.assertEqual(sent, {'id': 'talk#2', 'head': 'Ty: hej', 'text': '…', 'choices': [], 'kind': 'talk', 'wait': True,
-                                'note': None})
+                                'plan': None, 'note': None})
         noted = json.loads(mascot.ask_js(dict(q, note='Zapisane w pamięci: „x”.'))[len('bubble.ask('):-1])
         self.assertEqual(noted['note'], 'Zapisane w pamięci: „x”.')
 

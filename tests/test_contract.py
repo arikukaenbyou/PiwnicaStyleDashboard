@@ -116,7 +116,7 @@ def without_each_field(doc):
 
 class TestRoutes(unittest.TestCase):
     def test_the_table_lists_exactly_the_routes_in_the_code(self):
-        documented = {normalized(m.split('?')[0]) for m in re.findall(r'^\| `(?:GET|POST) (/api/[^`]+)` \|', DOC, re.M)}
+        documented = {normalized(m.split('?')[0]) for m in re.findall(r'^\| `(?:GET|POST|PUT) (/api/[^`]+)` \|', DOC, re.M)}
         self.assertEqual(documented, code_routes())
 
 
