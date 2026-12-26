@@ -377,7 +377,8 @@ voice_rate = 24000
 # last two minutes); reminders always. false = only answers.
 voice_asks = true
 # Another speaker: a command that plays raw 16-bit mono PCM from stdin, with {rate} and {volume} (0..100) filled in.
-# When it fails she speaks from this computer for five minutes. [] = paplay here.
+# When it ends with an error (the speaker is off) the sentence comes from this computer; tried again after a minute.
+# [] = paplay here.
 # voice_player = ["ssh", "-o", "ConnectTimeout=3", "speaker", "aplay -q -t raw -f S16_LE -c 1 -r {rate}"]
 voice_player = []
 # One memory for the desktop and for where else she talks to you: the address of a server that keeps it
