@@ -28,6 +28,7 @@ SENTENCE_MIN = 16  # shorter ones go together with the next: the models stumble 
 TEXT_MAX = 1200
 START_WAIT = 40  # s for the server to load
 SPARE = 0.1  # the part of a sentence to have before it starts, over what the server's speed asks for
+FAR_AGAIN = 60  # s before voice_player is tried again after it failed
 PACE = 11  # characters a second, to guess how long a sentence will be
 
 
@@ -146,6 +147,7 @@ class Clip:
 
     def __init__(self, turn, rate):
         self.turn, self.rate, self.pieces = turn, rate, queue.Queue()
+        self.again, self.ended = (), False  # pieces to play again from the start; its end has been taken
 
 
 class Voice:
@@ -159,7 +161,7 @@ class Voice:
         self.turn = 0  # what was made for an earlier turn is not played any more
         self.server = self.playing = self.error = None
         self.used, self.closed, self.warm = clock(), False, False
-        self.here_until = 0  # voice_player failed: this computer's own speakers till then
+        self.here_until, self.far_down = 0, False  # voice_player failed: this computer's own speakers till then
         self.pace = 1.3  # seconds the server needs for a second of speech, as measured on the last sentence
         self.lock = threading.Lock()
 
@@ -323,23 +325,41 @@ class Voice:
                 self._trouble(f'{type(e).__name__}: {e}')
 
     def play(self, clip):
+        """The clip on voice_player, and on this computer when that has no speaker for it right now."""
         volume, far = self.sec.get('voice_volume', 0.8), self.sec.get('voice_player') or []
-        far = far if self.clock() >= self.here_until else []
-        cmd = own_player(far, clip.rate, volume) if far else player(clip.rate, volume, self.which)
+        if far and self.clock() >= self.here_until:
+            heard, code = [], None
+            try:
+                code = self._play_on(own_player(far, clip.rate, volume), clip, heard)
+            except OSError as e:
+                code = e
+            if not code or clip.turn != self.turn:
+                self.far_down = False
+                return
+            self.here_until = self.clock() + FAR_AGAIN
+            if not self.far_down:  # a speaker that is off is no trouble, only worth a line
+                self.log(f'piwnica-dashboard: voice: {far[0]} ended with {code}, speaking from this computer')
+            self.far_down = True
+            clip.again = heard  # from its start: nobody has heard it
+        cmd = player(clip.rate, volume, self.which)
         if cmd is None:
             self._trouble('no paplay or pacat')
             return
+        code = self._play_on(cmd, clip)
+        if code and clip.turn == self.turn:
+            self._trouble(f'{os.path.basename(cmd[0])} ended with {code}')
+
+    def _play_on(self, cmd, clip, heard=None):
+        """Feeds the clip to a player; its exit code, None when she was hushed first. `heard` collects the pieces."""
         with self.lock:
             if clip.turn != self.turn or not self.allowed():
-                return
+                return None
             p = self.playing = self.popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            while clip.turn == self.turn:
-                try:
-                    piece = clip.pieces.get(timeout=1)
-                except queue.Empty:
-                    continue
-                if piece is None:
+            for piece in self._pieces(clip):
+                if heard is not None:
+                    heard.append(piece)
+                if p.poll() is not None:
                     break
                 p.stdin.write(piece)
                 p.stdin.flush()
@@ -347,12 +367,21 @@ class Voice:
         except BrokenPipeError:  # hush() ended the player, or it ended by itself
             pass
         try:
-            if p.wait() and clip.turn == self.turn:
-                self._trouble(f'{os.path.basename(cmd[0])} ended with {p.returncode}')
-                if far:
-                    self.here_until = self.clock() + 300
+            return p.wait()
         finally:
             self.playing = None
+
+    def _pieces(self, clip):
+        yield from clip.again
+        while clip.turn == self.turn and not clip.ended:
+            try:
+                piece = clip.pieces.get(timeout=1)
+            except queue.Empty:
+                continue
+            if piece is None:
+                clip.ended = True
+            else:
+                yield piece
 
     def _trouble(self, what):
         what = what and what[:160]

@@ -227,22 +227,62 @@ class TestVoice(unittest.TestCase):
         v.play(v.clips.get())
         self.assertIn('paplay ended with 1', v.error)
 
-    def test_another_speaker_and_this_one_when_it_fails(self):
+    def test_another_speaker_and_this_one_when_it_is_off(self):
         v = self.voice(voice_player=['ssh', 'speaker', 'aplay -r {rate} -v {volume}'], voice_volume=0.5)
-        v.say('Halo, halo, słychać mnie?')
-        self.run_jobs(v)
-        start = v.popen
-        v.popen = lambda cmd, **kw: (start(cmd, **kw), setattr(self.procs[-1], 'returncode', 255), self.procs[-1])[2]
-        v.play(v.clips.get())
-        self.assertEqual(self.procs[-1].cmd, ['ssh', 'speaker', 'aplay -r 1000 -v 50'])
-        self.assertIn('ssh ended with 255', v.error)
-        v.popen = start
-        for wait, exe in ((0, '/usr/bin/paplay'), (301, 'ssh')):
-            self.t += wait
+        start, off = v.popen, True
+
+        def popen(cmd, **kw):
+            p = start(cmd, **kw)
+            if off and cmd[0] == 'ssh':
+                p.returncode = 3
+            return p
+        v.popen = popen
+
+        def say():
+            self.procs.clear()
             v.say('Halo, halo, słychać mnie?')
             self.run_jobs(v)
             v.play(v.clips.get())
-            self.assertEqual(self.procs[-1].cmd[0], exe)
+            return [os.path.basename(p.cmd[0]) for p in self.procs]
+        self.assertEqual(say(), ['ssh', 'paplay'])
+        self.assertEqual(self.procs[0].cmd, ['ssh', 'speaker', 'aplay -r 1000 -v 50'])
+        self.assertEqual(self.procs[1].stdin.got, SECOND * 3)  # the whole sentence, not what was left of it
+        self.assertEqual(say(), ['paplay'])  # not asked again at once
+        self.t += 61
+        self.assertEqual(say(), ['ssh', 'paplay'])
+        self.assertEqual((len(self.logged), v.error), (1, None))  # a speaker that is off is no trouble
+        self.t += 61
+        off = False
+        self.assertEqual(say(), ['ssh'])
+        self.assertEqual(self.procs[0].stdin.got, SECOND * 3)
+
+    def test_a_player_that_cannot_start_and_one_that_dies_half_way(self):
+        v = self.voice(voice_player=['nope'])
+        start = v.popen
+
+        def popen(cmd, **kw):
+            if cmd[0] == 'nope':
+                raise FileNotFoundError('nope')
+            return start(cmd, **kw)
+        v.popen = popen
+        v.say('Halo, halo, słychać mnie?')
+        self.run_jobs(v)
+        v.play(v.clips.get())
+        self.assertEqual(self.procs[0].stdin.got, SECOND * 3)
+
+        def dies(cmd, **kw):
+            p = start(cmd, **kw)
+            if cmd[0] == 'nope':
+                write = p.stdin.write
+                p.stdin.write = lambda d: (write(d), setattr(p, 'returncode', 1), setattr(p.stdin, 'broken', True))
+            return p
+        v.popen = dies
+        self.t += 61
+        self.procs.clear()
+        v.say('Halo, halo, słychać mnie?')
+        self.run_jobs(v)
+        v.play(v.clips.get())
+        self.assertEqual([p.stdin.got for p in self.procs], [SECOND, SECOND * 3])
 
     def test_player(self):
         self.assertIn('--volume=65536', voice.player(24000, 2, lambda n: n if n == 'pacat' else None))
