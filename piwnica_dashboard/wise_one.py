@@ -11,6 +11,10 @@ Asked about a task, the owner picks a time; at that time a T3 Code thread is sta
 start`, in a new worktree) with the model triage.py chose, unless the week's limit for that model is
 nearly used up -- then Wise One asks again. Nothing is written to Vikunja: the thread claims the task.
 
+She also answers: what the owner writes to her (`piwnica-dashboard talk`) comes in through said(), stands
+in the bubble while talk.py asks `claude -p` in a thread, and is replaced by her answer. That is the
+owner's own doing, so it shows at once: in the quiet hours, during a game, in front of a question.
+
 State (snoozes, answers, triage verdicts, scheduled starts) lives in
 $XDG_STATE_HOME/piwnica-dashboard/wise-one.json, so a restart forgets nothing.
 """
@@ -206,13 +210,18 @@ class WiseOne:
     """Decides what Wise One asks next and what an answer does."""
 
     def __init__(self, sec, path=None, clock=time.time, log=print, spawn=in_thread, triager=None, launcher=None,
-                 front=context.front_app):
+                 front=context.front_app, talker=None):
         self.sec = sec or {}
         self.path = path or state_path()
         self.clock, self.log, self.spawn = clock, log, spawn
         self.triager = triager or (lambda task: triage_mod.triage(task, claude=self.sec.get('claude', 'claude'),
                                                                   model=self.sec.get('triage_model', 'claude-sonnet-5-6')))
         self.launcher = launcher or (lambda task, spec, reason: launch(task, spec, reason, t3=self.sec.get('t3', 't3')))
+        self.talker = talker  # (what the owner said, now) -> {'text', 'mood', 'error'} (talk.Talker.answer); None = off
+        self.talking = None  # what the owner said, while the answer is on its way
+        self.heard = []  # said meanwhile, oldest first
+        self.talk_seq = 0
+        self.on_change = None  # called from the answering thread when the bubble has something new
         self.models = {k: dict(DEFAULT_MODELS[k], **(self.sec.get('models') or {}).get(k, {})) for k in DEFAULT_MODELS}
         self.lock = threading.RLock()
         self.t3, self.vik, self.limits, self.game = {}, {}, [], False
@@ -472,12 +481,17 @@ class WiseOne:
         with self.lock:
             self.shown_at = self.clock() if now is None else now
 
-    def test_question(self, now=None):
-        """The test question (`wise-one --ask-test`) while it stands, else None: during a game the
-        others wait, a test the owner asked for shows anyway."""
+    def owner_question(self, now=None):
+        """What the owner asked for himself, while it stands, else None: a test question (`wise-one
+        --ask-test`) or a conversation. During a game the others wait, these show anyway."""
         now = self.clock() if now is None else now
         with self.lock:
             q = self.current
+            if q is not None and q['kind'] == 'talk':
+                if self._talk_stands(q, now):
+                    return q
+                self.current = None
+                return None
             if q is None or q['kind'] != 'test' or now - self.shown_at > float(self.sec.get('ask_timeout_min', 10)) * 60:
                 return None
             return q
@@ -490,7 +504,11 @@ class WiseOne:
             self._start_due(now)
             q = self.current
             if q is not None:
-                if not self._still_valid(q, now):
+                if q['kind'] == 'talk':
+                    if self._talk_stands(q, now):
+                        return q
+                    self.current = None
+                elif not self._still_valid(q, now):
                     self.current = None
                 elif now - self.shown_at > float(self.sec.get('ask_timeout_min', 10)) * 60 and q['kind'] != 'note':
                     self.hush(q['key'], q['sig'], now + 3600)  # unanswered: back in an hour, the others get a turn
@@ -517,9 +535,70 @@ class WiseOne:
             self.current = self._q('test', now, 'test', 'Test', text, [('ok', 'OK'), ('later', 'Później')])
             self.shown_at = now
 
+    # -- talking -----------------------------------------------------------------------------------
+    def said(self, text, now=None):
+        """The owner wrote to her (`piwnica-dashboard talk`): the bubble shows the sentence while the answer
+        is on its way, then the answer. One said meanwhile waits for its turn. False when talking is off."""
+        now = self.clock() if now is None else now
+        text = ' '.join(str(text).split())
+        if not text or self.talker is None:
+            return False
+        with self.lock:
+            if self.talking is not None:
+                self.heard = (self.heard + [text])[-5:]
+            else:
+                self._think(text, now)
+        return True
+
+    def _talk_q(self, text, body, choices, now, **extra):
+        head = text if len(text) <= 160 else text[:159].rstrip() + '…'
+        self.current, self.shown_at = self._q('talk', now, 'talk', f'Ty: {head}', body, choices, **extra), now
+
+    def _think(self, text, now):
+        """The sentence in the bubble and the answer asked for in a thread (talk.py: one `claude -p` call)."""
+        self.talk_seq += 1
+        seq = self.talk_seq
+        self.talking = text
+        self._talk_q(text, '…', [], now, wait=True)
+
+        def work():
+            try:
+                r = self.talker(text, now)
+            except Exception as e:  # noqa: BLE001 -- a broken answer must not stop the questions
+                r = {'text': None, 'error': f'{type(e).__name__}: {e}'[:160]}
+            with self.lock:
+                if seq != self.talk_seq:  # given up on meanwhile (_talk_stands)
+                    return
+                t = self.clock()
+                self.talking = None
+                if self.heard:  # the owner went on: the answer is in her journal, the next one covers both
+                    self._think(self.heard.pop(0), t)
+                elif r.get('text'):  # note: what the answer changed in her memory (talk.memo), shown under it
+                    self._talk_q(text, r['text'], [('reply', 'Odpowiedz'), ('ok', 'OK')], t, mood=r.get('mood'),
+                                 **({'note': r['note']} if r.get('note') else {}))
+                else:
+                    self._talk_q(text, f'Nie mogę teraz odpowiedzieć: {r.get("error") or "brak odpowiedzi"}.',
+                                 [('reply', 'Jeszcze raz'), ('ok', 'OK')], t, mood='worried')
+            if self.on_change:
+                self.on_change()
+
+        self.spawn(work)
+
+    def _talk_stands(self, q, now):
+        """Her answer stays for talk_show_min minutes; the sentence she is thinking about, until the answer
+        comes (a call that never returns is given up on a minute after its own time limit)."""
+        if not q.get('wait'):
+            return now - self.shown_at <= float(self.sec.get('talk_show_min', 3)) * 60
+        if now - self.shown_at <= float(self.sec.get('talk_timeout', 90)) + 60:
+            return True
+        self.talk_seq += 1  # its answer, should it still come, is dropped
+        self.talking, self.heard = None, []
+        return False
+
     # -- answers -----------------------------------------------------------------------------------
     def answer(self, qid, choice, now=None):
-        """The owner clicked `choice` on question `qid`: [('open', url)] for the app to do."""
+        """The owner clicked `choice` on question `qid`: what the app is to do, [('open', url)] or
+        [('talk', None)] (the box to write to her in)."""
         now = self.clock() if now is None else now
         with self.lock:
             q = self.current
@@ -539,6 +618,11 @@ class WiseOne:
         if kind == 'test':
             self.log(f'piwnica-dashboard: wise one test answered: {choice}')
             return []
+        if kind == 'talk':
+            if choice != 'reply':
+                return []
+            self.current, self.shown_at = q, now  # her answer stays in sight while the owner writes back
+            return [('talk', None)]
         if kind == 'note':
             for n in self.st['notes']:
                 if f'note:{n["at"]}' == key:

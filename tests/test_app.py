@@ -1,7 +1,15 @@
-"""app.py's timers; no window is opened here."""
+"""app.py's timers and what the Wise One driver does with a bubble; no window is opened here."""
 import contextlib
 import io
+import os
+import shutil
+import sys
+import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from piwnica_dashboard import talk, wise_one
 
 try:
     from piwnica_dashboard import app
@@ -22,6 +30,177 @@ class TestSteady(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual([run() for _ in range(4)], [True] * 4)
         self.assertEqual(out.getvalue().splitlines(), ['piwnica-dashboard: anvil failed: ValueError: bad'] * 2)
+
+
+class FakeMascot:
+    def __init__(self):
+        self.ready, self.paused = True, False
+        self.can = {'motions': ['laughing'], 'emotes': ['amused', 'happy']}
+        self.asked, self.played, self.unasked = [], [], 0
+
+    def ask(self, q):
+        self.asked.append((q['head'], q['text']))
+
+    def unask(self):
+        self.unasked += 1
+
+    def react(self, names):
+        self.played.append(names)
+
+
+@unittest.skipIf(app is None, 'python-gobject not installed')
+class TestWiseOneDriver(unittest.TestCase):
+    """The driver without its timers and collectors: what was said goes in, the bubble and the mood come out."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='piwnica-driver-')
+        env = mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': os.path.join(self.dir, 'run')})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.jobs, self.spawned = [], []
+        self.wise = wise_one.WiseOne({}, path=os.path.join(self.dir, 'wise-one.json'), log=lambda s: None,
+                                     spawn=self.jobs.append, front=lambda: None,
+                                     talker=lambda text, now: {'text': 'Hej.', 'mood': 'amused', 'error': None})
+        d = self.d = object.__new__(app.WiseOneDriver)
+        d.mod, d.talk, d.wise, d.mascot = wise_one, talk, self.wise, FakeMascot()
+        d.moods, d.reacted, d.away, d.ask_in_games, d.config_path = {}, None, False, False, '/etc/c.toml'
+        d.t3, d.vik = SimpleNamespace(sample=lambda: {}), None
+        d.limits, d.playing, d.game = lambda: None, lambda: False, lambda: False
+        d.spawn = lambda cmd, trouble: self.spawned.append(cmd)
+
+    def test_what_was_said_shows_at_once_and_her_answer_comes_with_its_mood(self):
+        d, m = self.d, self.d.mascot
+        d.hear()
+        self.assertEqual(m.asked, [])  # nothing was said: one directory listing, nothing else
+        talk.request_say('co tam?')
+        d.hear()
+        self.assertEqual((m.asked, m.played), ([('Ty: co tam?', '…')], []))
+        self.jobs.pop()()
+        self.assertIs(d.refresh(), False)  # an idle callback: once
+        self.assertEqual((m.asked[-1], m.played), (('Ty: co tam?', 'Hej.'), [['laughing', 'amused']]))
+        d.tick()
+        d.tick()
+        self.assertEqual(m.played, [['laughing', 'amused']])  # the mood plays once, however long the answer stands
+
+    def test_the_moods_of_the_config_and_no_mood_for_a_question(self):
+        d, m = self.d, self.d.mascot
+        d.moods = {'amused': ['happy']}
+        d.show({'id': 'talk#1', 'head': 'Ty: hej', 'text': 'Hej.', 'mood': 'amused'})
+        d.show({'id': 't3:a#2', 'head': 'Decyzja w T3', 'text': '…'})
+        d.show(None)
+        self.assertEqual((m.played, len(m.asked), m.unasked), ([['happy']], 2, 1))
+
+    def test_reply_opens_the_box_and_leaves_her_answer_ok_closes_it(self):
+        d, m = self.d, self.d.mascot
+        self.wise.said('hej')
+        self.jobs.pop()()
+        q = self.wise.step()
+        d.on_answer(q['id'], 'reply')
+        self.assertEqual(self.spawned, [[sys.executable, '-m', 'piwnica_dashboard', '--config', '/etc/c.toml', 'talk']])
+        self.assertEqual((m.unasked, self.wise.step()), (0, q))
+        d.on_answer(q['id'], 'ok')
+        self.assertEqual((m.unasked, len(self.spawned)), (2, 1))  # closed by the click and by the tick after it
+
+    def test_said_while_she_is_hidden_is_answered_when_she_is_back(self):
+        d, m = self.d, self.d.mascot
+        m.paused = True
+        talk.request_say('jesteś?')
+        d.hear()
+        self.jobs.pop()()
+        d.refresh()
+        self.assertEqual(m.asked, [])
+        m.paused = False
+        d.tick()
+        self.assertEqual((m.asked, m.played), ([('Ty: jesteś?', 'Hej.')], [['laughing', 'amused']]))
+
+    def test_she_is_told_what_is_true_now_also_while_her_questions_wait(self):
+        d, m = self.d, self.d.mascot
+        d.game = d.playing = lambda: True
+        d.t3 = SimpleNamespace(sample=lambda: {'items': [], 'working': 2})
+        d.limits = lambda: [{'label': 'week', 'pct': 40.0}]
+        d.tick()  # a game: an answer to what the owner writes now says so, and counts the threads of this minute
+        self.assertEqual((self.wise.game, self.wise.t3, self.wise.limits, m.asked),
+                         (True, {'items': [], 'working': 2}, [{'label': 'week', 'pct': 40.0}], []))
+        d.playing = lambda: False
+        m.paused = True
+        d.tick()  # hidden: the same
+        self.assertEqual((self.wise.game, d.away), (False, True))
+        d.talk, d.playing = None, lambda: True  # she cannot be talked to: nothing is asked of the collectors meanwhile
+        d.t3 = SimpleNamespace(sample=lambda: self.fail('polled while her questions wait'))
+        d.tick()
+        m.paused = False
+        d.tick()
+        self.assertIs(self.wise.game, False)
+
+    def test_during_a_game_only_what_the_owner_asked_for_shows(self):
+        d, m = self.d, self.d.mascot
+        d.game = lambda: True
+        self.wise.feed(t3={'items': [{'id': 'th1', 'kind': 'question', 'title': 'Panel', 'project': 'P', 'path': '/r',
+                                      'link': 'https://t3/th1', 'run': 'r1', 'at': 0}]})
+        d.tick()
+        self.assertEqual(m.asked, [])
+        talk.request_say('gram, ale powiedz')
+        d.hear()
+        self.assertEqual(m.asked, [('Ty: gram, ale powiedz', '…')])
+
+
+@unittest.skipIf(app is None, 'python-gobject not installed')
+class TestWiseOneDriverStart(unittest.TestCase):
+    """The driver as the dashboard starts it: the real constructor, with the main loop's timers only noted down."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='piwnica-driver-')
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        env = mock.patch.dict(os.environ, {'XDG_RUNTIME_DIR': os.path.join(self.dir, 'run'),
+                                           'XDG_STATE_HOME': os.path.join(self.dir, 'state')})
+        env.start()
+        self.addCleanup(env.stop)
+        self.timers = []
+        for name in ('timeout_add', 'timeout_add_seconds'):
+            p = mock.patch.object(app.GLib, name, lambda every, fn, name=name: self.timers.append((name, every)))
+            p.start()
+            self.addCleanup(p.stop)
+
+    def start(self, mascot=True, **sec):
+        # context off: the X server is never asked for the window in front
+        cfg = {'wise_one': dict({'t3_home': os.path.join(self.dir, 't3'), 'context': False}, **sec), '_path': '/etc/c.toml'}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            d = app.WiseOneDriver.start(cfg, FakeMascot() if mascot else None, lambda: None)
+        return d, out.getvalue()
+
+    def test_off_unless_enabled_and_never_without_the_character(self):
+        self.assertEqual(self.start(), (None, ''))
+        d, out = self.start(mascot=False, enabled=True)
+        self.assertEqual((d, out), (None, 'piwnica-dashboard: wise one off, it needs the [mascot] character\n'))
+        self.assertEqual(self.timers, [])
+
+    def test_she_asks_and_can_be_talked_to(self):
+        d, out = self.start(enabled=True)
+        self.assertEqual(out, 'piwnica-dashboard: wise one on: T3 Code (no vikunja_url), talk\n')
+        self.assertEqual(self.timers, [('timeout_add', 400), ('timeout_add_seconds', 2)])  # the ear and the questions
+        self.assertEqual((d.mascot.on_answer, d.linked, d.config_path, d.vik), (d.on_answer, False, '/etc/c.toml', None))
+        self.assertIs(d.wise.talker.__self__.memory.log.startswith(os.path.join(self.dir, 'state')), True)
+        self.assertIs(d.tick(), True)  # one round of the real thing: nothing waits, nothing is shown
+        self.assertIs(d.hear(), None)
+        self.assertEqual((d.mascot.asked, d.mascot.unasked), ([], 1))
+
+    def test_talking_can_be_left_off(self):
+        d, out = self.start(enabled=True, talk=False)
+        self.assertEqual(out, 'piwnica-dashboard: wise one on: T3 Code (no vikunja_url)\n')
+        self.assertEqual((self.timers, d.talk, d.wise.talker), ([('timeout_add_seconds', 2)], None, None))
+        self.assertIs(d.tick(), True)
+
+    def test_her_memory_is_linked_when_the_config_says_where(self):
+        token = os.path.join(self.dir, 'luneta.token')
+        d, out = self.start(enabled=True, link_url='https://server.example', link_token_file=token)
+        self.assertEqual(out, 'piwnica-dashboard: wise one on: T3 Code (no vikunja_url), talk, memory link\n')
+        self.assertIs(d.linked, True)
+        d, out = self.start(enabled=True, link_url='http://server.example')  # private talk does not go in the clear
+        self.assertIn('has to be https', out)
+        self.assertIn('wise one on: T3 Code (no vikunja_url), talk\n', out)
+        self.assertIs(d.linked, False)
 
 
 if __name__ == '__main__':

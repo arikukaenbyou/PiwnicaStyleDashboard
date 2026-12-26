@@ -106,9 +106,10 @@ class TestWiseOne(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def make(self, front=lambda: None, **sec):
+    def make(self, front=lambda: None, talker=None, **sec):
         sec.setdefault('vikunja_url', 'https://v.example')
         return wo.WiseOne(sec, path=self.path, clock=self.clock, log=lambda s: None, spawn=lambda fn: fn(), front=front,
+                          talker=talker,
                           triager=lambda c: (self.triaged.append(c['id']), self.verdict)[1],
                           launcher=lambda s, spec, why: (self.launches.append((s['id'], spec['model'])), self.launch_result)[1])
 
@@ -427,10 +428,161 @@ class TestWiseOne(unittest.TestCase):
     def test_test_question_alone_shows_during_a_game(self):
         w = self.make()
         w.feed(t3={'items': [t3_item()]})
-        self.assertIsNone(w.test_question(NOON))  # a real question is not a test
+        self.assertIsNone(w.owner_question(NOON))  # a real question is not the owner's own
+        w.step(NOON)
+        self.assertIsNone(w.owner_question(NOON))  # nor is it once it is on screen
         w.test('Hej', NOON)
-        self.assertEqual(w.test_question(NOON + 60)['text'], 'Hej')
-        self.assertIsNone(w.test_question(NOON + 11 * 60))  # unanswered: gone after ask_timeout_min
+        self.assertEqual(w.owner_question(NOON + 60)['text'], 'Hej')
+        self.assertIsNone(w.owner_question(NOON + 11 * 60))  # unanswered: gone after ask_timeout_min
+
+    # -- talking: what the owner writes to her and what she answers (talk.py is the talker) ----------
+    def talking(self, answer=None, **sec):
+        """A WiseOne whose answers come when the test lets them: self.jobs holds the calls under way."""
+        self.heard, self.jobs = [], []
+        answer = answer or (lambda text, now: {'text': f'Słyszę: {text}', 'mood': 'amused', 'error': None})
+        w = self.make(talker=lambda text, now: (self.heard.append((text, now)), answer(text, now))[1], **sec)
+        w.spawn = self.jobs.append
+        return w
+
+    def test_what_the_owner_says_stands_in_the_bubble_until_her_answer_replaces_it(self):
+        w = self.talking()
+        changed = []
+        w.on_change = lambda: changed.append(1)
+        self.assertTrue(w.said('  co   tam? '))
+        q = w.step()
+        self.assertEqual((q['kind'], q['head'], q['text'], q['choices'], q['wait']), ('talk', 'Ty: co tam?', '…', [], True))
+        self.assertNotIn('mood', q)
+        self.later(100)
+        self.assertIs(w.step(), q)  # thinking takes as long as it takes
+        self.assertEqual(changed, [])
+        self.jobs.pop()()
+        a = w.step()
+        self.assertEqual((a['kind'], a['head'], a['text'], a['mood']), ('talk', 'Ty: co tam?', 'Słyszę: co tam?', 'amused'))
+        self.assertEqual(a['choices'], [['reply', 'Odpowiedz'], ['ok', 'OK']])
+        self.assertNotIn('wait', a)
+        self.assertNotEqual(a['id'], q['id'])  # a new bubble for the page
+        self.assertEqual((changed, self.heard), ([1], [('co tam?', NOON)]))
+        self.assertEqual(w.answer(a['id'], 'ok'), [])
+        self.assertIsNone(w.step())
+
+    def test_what_her_answer_changed_in_her_memory_stands_under_it(self):
+        w = self.talking(lambda text, now: {'text': 'Mam.', 'mood': 'happy', 'error': None,
+                                            'note': 'Zapisane w pamięci: Lubi konkret.\nUsunięte z pamięci: Pije kawę.'})
+        w.said('zapamiętaj, że lubię konkret')
+        self.jobs.pop()()
+        q = w.step()
+        self.assertEqual((q['text'], q['note']), ('Mam.', 'Zapisane w pamięci: Lubi konkret.\nUsunięte z pamięci: Pije kawę.'))
+        w = self.talking(lambda text, now: {'text': 'Hej.', 'mood': 'happy', 'error': None, 'note': None})
+        w.said('hej')
+        self.jobs.pop()()
+        q = w.step()
+        self.assertEqual((q['text'], 'note' in q), ('Hej.', False))
+
+    def test_reply_keeps_her_answer_in_sight_and_asks_for_the_box(self):
+        w = self.talking()
+        w.said('hej')
+        self.jobs.pop()()
+        a = w.step()
+        self.later(170)
+        self.assertEqual(w.answer(a['id'], 'reply'), [('talk', None)])
+        self.later(170)  # the three minutes count again from the click
+        self.assertIs(w.step(), a)
+        w.said('i co dalej?')
+        self.assertEqual(w.step()['head'], 'Ty: i co dalej?')
+
+    def test_her_answer_steps_aside_by_itself_and_is_not_asked_again(self):
+        w = self.talking(talk_show_min=2)
+        w.said('hej')
+        self.jobs.pop()()
+        self.later(119)
+        self.assertEqual(w.step()['kind'], 'talk')
+        self.later(2)
+        self.assertIsNone(w.step())
+        self.assertEqual(w.st['quiet'], {})
+        self.later(7200)
+        self.assertIsNone(w.step())
+
+    def test_talking_is_the_owners_doing_the_quiet_hours_do_not_stop_it(self):
+        w = self.talking(quiet_hours=[0, 24])
+        w.feed(t3={'items': [t3_item()]})
+        self.assertIsNone(w.step())  # the quiet hours
+        w.said('śpisz?')
+        self.assertEqual(w.step()['kind'], 'talk')
+        self.jobs.pop()()
+        w.answer(w.step()['id'], 'ok')
+        self.assertIsNone(w.step())
+
+    def test_talking_goes_in_front_of_a_question_which_comes_back_after_it(self):
+        w = self.talking(ask_every=90)
+        w.feed(t3={'items': [t3_item()]})
+        q = w.step()
+        self.assertEqual(q['kind'], 't3')
+        w.said('chwila')
+        self.assertEqual(w.step()['kind'], 'talk')  # in front of the question
+        self.jobs.pop()()
+        w.answer(w.step()['id'], 'ok')
+        self.assertIsNone(w.step())  # the pause between two bubbles
+        self.later(91)
+        self.assertEqual(w.step()['key'], q['key'])  # the question was not answered: it is back
+
+    def test_a_sentence_said_meanwhile_waits_and_only_the_last_answer_shows(self):
+        w = self.talking()
+        w.said('po pierwsze')
+        w.said('po drugie')
+        self.assertEqual((w.step()['head'], len(self.jobs)), ('Ty: po pierwsze', 1))
+        self.jobs.pop(0)()
+        q = w.step()
+        self.assertEqual((q['head'], q['text'], len(self.jobs)), ('Ty: po drugie', '…', 1))
+        self.jobs.pop(0)()
+        self.assertEqual(w.step()['text'], 'Słyszę: po drugie')
+        self.assertEqual([t for t, _now in self.heard], ['po pierwsze', 'po drugie'])
+        for i in range(9):  # a runaway script: the newest five wait, no more
+            w.said(f'zdanie {i}')
+        self.assertEqual(w.heard, [f'zdanie {i}' for i in range(4, 9)])
+
+    def test_no_answer_says_why_in_the_bubble(self):
+        w = self.talking(lambda text, now: {'text': None, 'error': 'brak odpowiedzi w 90 s'})
+        w.said('hej')
+        self.jobs.pop()()
+        a = w.step()
+        self.assertEqual((a['text'], a['mood']), ('Nie mogę teraz odpowiedzieć: brak odpowiedzi w 90 s.', 'worried'))
+        self.assertEqual(a['choices'], [['reply', 'Jeszcze raz'], ['ok', 'OK']])
+
+        def broken(text, now):
+            raise RuntimeError('boom')
+        w = self.talking(broken)
+        w.said('hej')
+        self.jobs.pop()()
+        self.assertEqual(w.step()['text'], 'Nie mogę teraz odpowiedzieć: RuntimeError: boom.')
+
+    def test_a_call_that_never_returns_is_given_up_and_its_late_answer_dropped(self):
+        w = self.talking(talk_timeout=90)
+        w.said('hej')
+        self.later(150)
+        self.assertEqual(w.step()['wait'], True)
+        self.later(1)
+        self.assertIsNone(w.step())
+        self.assertIsNone(w.talking)
+        self.jobs.pop()()  # it returns after all
+        self.assertIsNone(w.step())
+        w.said('jeszcze raz')  # and she can be talked to again
+        self.jobs.pop()()
+        self.assertEqual(w.step()['text'], 'Słyszę: jeszcze raz')
+
+    def test_a_conversation_shows_during_a_game_and_a_long_sentence_is_cut_in_the_head(self):
+        w = self.talking()
+        w.said('a' * 400, NOON)
+        q = w.owner_question(NOON + 1)
+        self.assertEqual((q['wait'], len(q['head']), q['head'][-1]), (True, len('Ty: ') + 160, '…'))
+        self.jobs.pop()()
+        self.assertEqual(w.owner_question(NOON + 2)['text'], 'Słyszę: ' + 'a' * 400)
+        self.assertIsNone(w.owner_question(NOON + 600))  # the answer stood its three minutes
+
+    def test_without_a_talker_or_without_words_nothing_is_said(self):
+        self.assertFalse(self.make().said('hej'))
+        w = self.talking()
+        self.assertFalse(w.said('   '))
+        self.assertEqual((self.jobs, w.step()), ([], None))
 
     def test_state_file_is_json_and_pruned(self):
         w = self.make()

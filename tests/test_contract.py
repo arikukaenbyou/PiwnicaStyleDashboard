@@ -12,6 +12,7 @@ from unittest import mock
 import cairo
 
 from piwnica_dashboard import __main__ as cli
+from piwnica_dashboard import memory_link, talk
 from piwnica_dashboard.collect import afterlife, updater_status, updates
 from piwnica_dashboard.draw import Dashboard
 
@@ -89,6 +90,12 @@ def show_inventory(doc):
     return draw('updates', updates.view(doc, NOW)) + [out.getvalue()]
 
 
+def said_with(doc):
+    """The message to the model with a linked memory in it."""
+    v = memory_link.view(doc)
+    return [v['persona'], talk.prompt('x', NOW, recent=v['recent'], lessons=v['lessons'], summaries=v['summaries'])]
+
+
 def without_each_field(doc):
     """Copies of the document, each with one field removed (at any depth)."""
     def paths(node, at=()):
@@ -109,7 +116,7 @@ def without_each_field(doc):
 
 class TestRoutes(unittest.TestCase):
     def test_the_table_lists_exactly_the_routes_in_the_code(self):
-        documented = {normalized(m.split('?')[0]) for m in re.findall(r'^\| `GET (/api/[^`]+)` \|', DOC, re.M)}
+        documented = {normalized(m.split('?')[0]) for m in re.findall(r'^\| `(?:GET|POST) (/api/[^`]+)` \|', DOC, re.M)}
         self.assertEqual(documented, code_routes())
 
 
@@ -143,6 +150,21 @@ class TestExamples(unittest.TestCase):
         self.assertEqual((g['premium']['pulls'], g['event']['name'], g['advice']),
                          (10, 'Przykładowy event', 'Przykładowa rada'))
 
+    def test_memory(self):
+        v = memory_link.view(example('memory'))
+        self.assertEqual((v['persona'], v['lessons']), ('Przykładowa persona: życzliwa i konkretna.',
+                                                        ['Odpowiadaj krótko.', 'W piątki właściciel nie pracuje.']))
+        self.assertEqual(v['summaries'], [{'at': afterlife.iso('2026-01-04T20:00:00Z'), 'text': 'Rozmowa o planie na tydzień.'}])
+        # what the desktop sent itself is not read back
+        self.assertEqual(v['recent'], [{'at': afterlife.iso('2026-01-05T10:00:00Z'), 'you': 'Przykładowe pytanie',
+                                        'she': 'Przykładowa odpowiedź', 'source': 'discord', 'where': 'na Discordzie'}])
+
+    def test_memory_post(self):
+        turns = [{'at': afterlife.iso('2026-01-05T11:00:00Z'), 'you': 'Pytanie z pulpitu', 'she': 'Odpowiedź z pulpitu',
+                  'mood': 'happy'}]
+        notes = [{'at': afterlife.iso('2026-01-05T09:00:00Z'), 'text': 'Przykładowa notatka'}]
+        self.assertEqual(memory_link.body(turns, notes), example('memory-post'))
+
     def test_a_task_with_its_own_reset_is_undone_after_it(self):
         state = example('state')
         state['tasks'][1]['done'] = True
@@ -162,7 +184,8 @@ class TestExamples(unittest.TestCase):
         readers = {'inventory': show_inventory,
                    'updater': lambda d: draw('updates', {'updater': updater_status.view(d, NOW, NOW, 300)}),
                    'now': draw_now,
-                   'state': lambda d: draw('luneta', {'games': [afterlife.game_view(d, NOW)]})}
+                   'state': lambda d: draw('luneta', {'games': [afterlife.game_view(d, NOW)]}),
+                   'memory': said_with}
         for name, read in readers.items():
             for path, doc in without_each_field(example(name)):
                 with self.subTest(name, path=path):

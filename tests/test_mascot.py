@@ -259,6 +259,11 @@ class TestMascotActs(unittest.TestCase):
         self.assertIn('"dance": []', mascot.page_html(paths, 300, 900, still))
         self.assertEqual(mascot._still({'mascot': {}}, log=lambda s: None), (None, None))
 
+    def test_what_she_can_play_when_asked_does_not_depend_on_what_she_does_by_herself(self):
+        model, sec = _model(self.d, catalog=True)
+        can = mascot.reactions(model, dict(sec, acts=[], act_skip=['smug', 'wow']))  # acts = []: she only rests
+        self.assertEqual(can, {'motions': ['wave', 'hair_fix', 'dance_happy', 'idle_bored'], 'emotes': ['happy', 'void']})
+
 
 class TestMascotConfig(unittest.TestCase):
     def test_off_by_default_and_template_parses(self):
@@ -299,10 +304,27 @@ class TestBubble(unittest.TestCase):
         self.assertIn('Ząb „x”', js)
         self.assertNotIn('link', js)
 
+    def test_ask_js_says_when_it_is_a_conversation_and_when_she_still_thinks(self):
+        import json
+        q = {'id': 'talk#2', 'kind': 'talk', 'head': 'Ty: hej', 'text': '…', 'choices': [], 'wait': True, 'mood': 'happy'}
+        sent = json.loads(mascot.ask_js(q)[len('bubble.ask('):-1])
+        self.assertEqual(sent, {'id': 'talk#2', 'head': 'Ty: hej', 'text': '…', 'choices': [], 'kind': 'talk', 'wait': True,
+                                'note': None})
+        noted = json.loads(mascot.ask_js(dict(q, note='Zapisane w pamięci: „x”.'))[len('bubble.ask('):-1])
+        self.assertEqual(noted['note'], 'Zapisane w pamięci: „x”.')
+
     def test_page_has_the_bubble(self):
         with open(mascot.PAGE, encoding='utf-8') as f:
             page = f.read()
-        for needle in ('window.bubble', "say('bubble:0,0,0,0')", 'answer:${JSON.stringify([q.id, id])}', 'notice()'):
+        for needle in ('window.bubble', "say('bubble:0,0,0,0')", 'answer:${JSON.stringify([q.id, id])}', 'notice()',
+                       "el.dataset.kind = q.kind || ''", "el.classList.toggle('wait', !!q.wait)",
+                       '#bubble[data-kind="talk"] .head',
+                       # a long answer: its height is capped and the wheel scrolls it (WebKit does not by itself here)
+                       'max-height: 164px; overflow-y: auto', "addEventListener('wheel'", 'scrollTop = 0',
+                       'Math.min(60, Math.round(e.currentTarget.clientHeight * 0.6))',  # a notch skips no line
+                       # what an answer changed in her memory: its own line under her words, never scrolled out of sight
+                       '<div class="note"></div>', "['.note', q.note]", "el.classList.toggle('noted', !!q.note)",
+                       '#bubble .note:empty { display: none; }', '#bubble.noted .text { max-height: 103px; }'):
             self.assertIn(needle, page)
 
 

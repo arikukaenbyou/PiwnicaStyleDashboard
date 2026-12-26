@@ -174,6 +174,7 @@ piwnica-dashboard claude      # Claude plan limits (5h session, week)
 piwnica-dashboard builds      # Forgejo CI builds progress and versions
 piwnica-dashboard updates     # what in the homelab needs an update (--all: also the ok ones)
 piwnica-dashboard detect      # what was detected: monitors, holdouts, GPU, network, disks, sensors + limits
+piwnica-dashboard talk        # write to the Live2D character (optional, see below)
 piwnica-dashboard run         # start (the autostart entry does this on login)
 piwnica-dashboard screenshot --demo out.png --wallpaper wall.png --holdout holdout.png
 ```
@@ -277,6 +278,53 @@ piwnica-dashboard wise-one --cancel 943
 Its state (answers, snoozes, verdicts, scheduled starts) is kept in `~/.local/state/piwnica-dashboard/wise-one.json`.
 Polling costs ~8 ms of CPU a minute.
 
+### Talking to the character (optional)
+
+With `[wise_one]` on you can also write to her. `piwnica-dashboard talk` opens a one-line box under her chin (bind
+the command to a key in your desktop's keyboard settings); Enter sends, Esc or a click elsewhere closes it. The
+sentence stands in the bubble while a short `claude -p` call answers, a few seconds on Sonnet, then her answer takes
+its place, with a face and a gesture that fit its mood. *Odpowiedz* opens the box again with the answer still in
+sight. This is your own doing, so it shows at once: in the quiet hours, during a game, in front of a question.
+
+- **What she knows:** the time, the name of the program in front (never a window title), the T3 Code threads at
+  work and waiting, Vikunja due dates and the tasks ready for an agent, the scheduled starts, the Claude limits,
+  and from the panels the task of the moment, load and temperatures, what in the homelab needs a look and the
+  builds in flight. All of it goes to the model together with your sentence, on your own Claude login.
+- **Who she is:** `persona_file` names a text file with her persona, used as the system prompt; without one she is
+  a plain, friendly helper. No persona ships with this repository.
+- **What she keeps:** every exchange (`wise-one-talk.jsonl`) and what you tell her to remember for good
+  (`wise-one-memory.json`), in `~/.local/state/piwnica-dashboard/`, readable by you alone. The last `talk_history`
+  exchanges and everything remembered are part of each question, so a restart forgets nothing. Tell her to forget a
+  thing, or drop it with `talk --forget N`. When an answer makes her keep or drop something, a line under it says
+  what (*Zapisane w pamięci: …*, *Usunięte z pamięci: …*) and the journal keeps it with the exchange: nothing she
+  remembers changes out of your sight, and one answer drops five things at most.
+- **What she can do:** talk. The call has no MCP servers, no settings and no tools. `talk_tools = ["WebSearch",
+  "WebFetch"]` lets her look things up on the web (such an answer takes about ten seconds); nothing else is
+  accepted there. With them on, the text of a page she reads is in the same call as what she knows (the titles
+  of your tasks and threads), and a page written to mislead a model could try to make her fetch an address that
+  carries some of it. Leave them off if that matters to you.
+- **One memory with a server (optional):** `link_url` names a server that keeps her memory too, so the desktop and
+  wherever else she talks to you share it; `link_token_file` holds your device token for it. Before an answer she
+  asks it for what it knows about the two of you (lessons, summaries of earlier conversations, the last exchanges
+  held elsewhere, and her persona when `persona_file` is empty); after an answer the exchange and what you told
+  her to remember go there. Only over https, and the server refuses every account but the owner's. While it is
+  away she answers from what is on this machine and from the last memory it gave. Exchanges from before the
+  link was set are not sent. The route and its fields are in [docs/CONTRACT.md](docs/CONTRACT.md); `talk
+  --memory` tries the link out and says what came.
+- **What it costs:** one call per sentence on `talk_model` (Sonnet 5.6, effort low). Once the week's Claude limit
+  for it reaches `limit_gate`%, the lighter `talk_fallback` (Haiku 5.5) answers; `talk_daily` caps the answers a day.
+
+```sh
+piwnica-dashboard talk                   # the box to write in
+piwnica-dashboard talk co mam dziś?      # the words, straight to the running character
+piwnica-dashboard talk --here co tam?    # her answer in this terminal (the dashboard may be off)
+piwnica-dashboard talk --memory          # what she keeps and how the memory link is; --forget N drops thing N
+```
+
+The faces and gestures are the model's own motions and expressions, picked by name (`thinking`, `laughing`,
+`happy`, …); `[wise_one.moods]` maps a mood to other names for a model that calls them differently. `[mascot]
+talk_box = [x, y, width]` moves the box. Nothing runs while nobody talks: one directory listing every 0.4 s.
+
 ### Health file (for a watcher)
 
 Every 10 s the running dashboard rewrites `$XDG_RUNTIME_DIR/piwnica-dashboard/health.json` (tmpfs): its pid,
@@ -361,6 +409,20 @@ kliknięcia i omija postać na tapecie (maska holdout).
   Widzi, co teraz robisz: najpierw pyta o projekt, którego wątek T3 otwierałeś ostatnio, i jednym zdaniem mówi,
   co zauważyła (gra, ten projekt, liczba pracujących wątków albo nazwa programu na wierzchu, nigdy tytuł okna).
   Wyłącza to `context = false`.
+- **Rozmowa z nią (`piwnica-dashboard talk`):** polecenie otwiera pole do pisania pod jej brodą (przypnij je do
+  skrótu klawiszowego), Enter wysyła. Zdanie stoi w dymku, a krótkie `claude -p` (bez MCP, ustawień i narzędzi)
+  odpowiada w kilka sekund jej głosem, z miną i gestem do nastroju. Wie to, co dashboard: godzinę, nazwę programu
+  na wierzchu, wątki T3, terminy i zadania z Vikunji, limity Claude i panele. Personę bierze z pliku
+  `persona_file` (żadnej nie ma w repo). Rozmowy i to, co każesz jej zapamiętać, trzyma w
+  `~/.local/state/piwnica-dashboard/` (pliki tylko dla właściciela), więc pamięta po restarcie. Gdy odpowiedź
+  coś w tej pamięci zapisuje albo usuwa, pod odpowiedzią stoi „Zapisane w pamięci: …” albo „Usunięte z pamięci:
+  …”.
+  `talk_tools = ["WebSearch", "WebFetch"]` pozwala jej zajrzeć do sieci (treść strony trafia wtedy do tego samego
+  wywołania co tytuły Twoich zadań i wątków, więc przy wrażliwych danych zostaw to wyłączone). Przy prawie
+  zużytym limicie tygodnia odpowiada lżejszy model. `talk --here <słowa>` odpowiada w terminalu, `talk --memory`
+  pokazuje pamięć. `link_url` łączy jej pamięć z serwerem: przed odpowiedzią pobiera lekcje, streszczenia i
+  ostatnie rozmowy spoza pulpitu, po odpowiedzi dosyła wymianę (tylko właściciel, tylko https; trasa w
+  `docs/CONTRACT.md`).
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.
   Miejsce, które dotyka postaci, wychodzi poza ekran albo nachodzi na inny panel, jest pomijane.
 - **Licencja:** MIT tylko dla kodu. Postać **Wise One** (imię, wizerunek, grafiki, model Live2D) jest chroniona,

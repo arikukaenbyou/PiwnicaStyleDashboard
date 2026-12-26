@@ -148,7 +148,8 @@ class App:
                 if b.scene.dash is not None:
                     self.mascot.set_cutouts(b.scene.dash.rects.values())
         self.paused = self.playing = False
-        self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits, lambda: self.paused, lambda: self.playing)
+        self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits, lambda: self.paused, lambda: self.playing,
+                                        self.panel_data)
         watch = AnvilWatch.from_config(cfg, self.strike, log=lambda s: print(s, flush=True))
         if watch is not None:
             GLib.timeout_add_seconds(2, steady(watch.tick, 'anvil'))
@@ -207,10 +208,14 @@ class App:
                 b.click_through()
         return True
 
+    def panel_data(self):
+        """What the panels show right now (the collector's last sample), for Wise One's answers."""
+        dash = next((b.scene.dash for b in self.boards if b.scene.dash is not None), None)
+        return (dash.c.data if dash is not None else None) or {}
+
     def claude_limits(self):
         """The Claude limits the dashboard already polls (its claude panel), for Wise One's limit check."""
-        dash = next((b.scene.dash for b in self.boards if b.scene.dash is not None), None)
-        cl = ((dash.c.data if dash is not None else None) or {}).get('claude') or {}
+        cl = self.panel_data().get('claude') or {}
         return cl.get('limits') if isinstance(cl, dict) else None
 
     def cycle(self):
@@ -240,26 +245,38 @@ class App:
 
 class WiseOneDriver:
     """[wise_one]: Wise One asks in the character's speech bubble (wise_one.py decides what, the
-    collectors poll T3 Code and Vikunja in their own threads). Needs the character on screen."""
+    collectors poll T3 Code and Vikunja in their own threads) and answers what the owner writes to
+    her (talk.py). Needs the character on screen."""
 
     @classmethod
-    def start(cls, cfg, mascot, limits, game=lambda: False, playing=lambda: False):
+    def start(cls, cfg, mascot, limits, game=lambda: False, playing=lambda: False, panels=lambda: None):
         sec = cfg.get('wise_one') or {}
         if not sec.get('enabled'):
             return None
         if mascot is None:
             print(f'{TITLE}: wise one off, it needs the [mascot] character', flush=True)
             return None
-        return cls(sec, mascot, limits, game, playing)
+        return cls(sec, mascot, limits, game, playing, panels, cfg.get('_path'))
 
-    def __init__(self, sec, mascot, limits, game=lambda: False, playing=lambda: False):
+    def __init__(self, sec, mascot, limits, game=lambda: False, playing=lambda: False, panels=lambda: None,
+                 config_path=None):
         # game(): a game or anything fullscreen, the questions may have to wait; playing(): really a game
         from . import wise_one
         from .collect.t3code import T3Collector
         from .collect.vikunja import VikunjaCollector
         self.mod, self.mascot, self.limits, self.game, self.playing = wise_one, mascot, limits, game, playing
         self.ask_in_games = bool(sec.get('in_games', False))
-        self.wise = wise_one.WiseOne(sec, log=lambda s: print(s, flush=True))
+        self.config_path = config_path
+        log = lambda s: print(s, flush=True)  # noqa: E731
+        self.wise = wise_one.WiseOne(sec, log=log)
+        self.talk, self.moods, self.reacted, self.linked = None, sec.get('moods') or {}, None, False
+        if sec.get('talk', True):
+            from . import talk
+            self.talk = talk
+            talker = talk.Talker.for_wise(sec, self.wise, panels, log=log)
+            self.wise.talker, self.linked = talker.answer, talker.link is not None
+            self.wise.on_change = lambda: GLib.idle_add(self.refresh)  # from the answering thread: show it now
+            GLib.timeout_add(400, steady(self.hear, 'wise one talk'))
         self.t3 = T3Collector(sec.get('t3_home', '~/.t3'), interval=int(sec.get('t3_interval', 30)))
         self.vik = (VikunjaCollector(sec['vikunja_url'], sec.get('token_file', ''), repos_dir=sec.get('repos_dir', '~/Projects'),
                                      repos=sec.get('repos') or {}, due_days=sec.get('due_days', 2),
@@ -268,44 +285,78 @@ class WiseOneDriver:
                     if sec.get('vikunja_url') else None)
         self.away = False
         mascot.on_answer = self.on_answer
-        print(f'{TITLE}: wise one on: T3 Code' + (', Vikunja' if self.vik else ' (no vikunja_url)'), flush=True)
+        print(f'{TITLE}: wise one on: T3 Code' + (', Vikunja' if self.vik else ' (no vikunja_url)')
+              + (', talk' if self.talk else '') + (', memory link' if self.linked else ''), flush=True)
         GLib.timeout_add_seconds(2, steady(self.tick, 'wise one'))
+
+    def hear(self):
+        """What the owner wrote to her since the last look (`piwnica-dashboard talk`): one directory
+        listing. Taken also while she is hidden: the answer waits in the bubble until she is back."""
+        said = self.talk.take_said()
+        for text in said:
+            self.wise.said(text)
+        if said:
+            self.tick()
+
+    def refresh(self):
+        """Her answer has come (the answering thread asks for this through the main loop): no waiting for the tick."""
+        steady(self.tick, 'wise one')()
+        return False
+
+    def show(self, q):
+        """The question in the bubble, or none. An answer of hers also gets the face and the gesture of its
+        mood, once."""
+        m = self.mascot
+        if q is None:
+            m.unask()
+            return
+        m.ask(q)
+        if q.get('mood') and q['id'] != self.reacted:
+            self.reacted = q['id']
+            m.react(self.talk.mood_acts(q['mood'], m.can['motions'], m.can['emotes'], self.moods))
 
     def tick(self):
         m = self.mascot
-        if m.paused or not m.ready:  # hidden for a game: the questions wait (and do not time out)
+        hidden = m.paused or not m.ready  # for a game: the questions wait (and do not time out)
+        quiet = hidden or (self.game() and not self.ask_in_games)  # she stays ([mascot] in_games), the questions wait
+        if self.talk or not quiet:  # what the owner writes to her is answered at once, also during a game: she is
+            self.wise.feed(t3=self.t3.sample(), vik=self.vik.sample() if self.vik else None,  # told what is true now
+                           limits=self.limits(), game=self.playing())
+        if hidden:
             self.away = True
             return True
         test = self.mod.take_test(self.mod.ask_path())
         if test:
             self.wise.test(test)
-        if self.game() and not self.ask_in_games:  # she stays ([mascot] in_games), the questions wait: only a test shows
+        if quiet:  # only what the owner asked for himself shows (a test, a conversation)
             self.away = True
-            q = self.wise.test_question()
-            m.ask(q) if q is not None else m.unask()
+            self.show(self.wise.owner_question())
             return True
         if self.away:
             self.away = False
             self.wise.resume()
-        self.wise.feed(t3=self.t3.sample(), vik=self.vik.sample() if self.vik else None, limits=self.limits(),
-                       game=self.playing())
-        q = self.wise.step()
-        if q is None:
-            m.unask()
-        else:
-            m.ask(q)
+        self.show(self.wise.step())
         return True
 
     def on_answer(self, qid, choice):
+        stays = False
         for kind, arg in self.wise.answer(qid, choice):
             if kind == 'open' and arg:
-                try:
-                    subprocess.Popen(['xdg-open', arg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     start_new_session=True)
-                except OSError as e:
-                    print(f'{TITLE}: wise one: cannot open {arg}: {e}', flush=True)
-        self.mascot.unask()
+                self.spawn(['xdg-open', arg], f'cannot open {arg}')
+            elif kind == 'talk':  # "Odpowiedz": her answer stays in sight, the box to write in opens under it
+                stays = True
+                self.spawn([sys.executable, '-m', 'piwnica_dashboard',
+                            *(['--config', self.config_path] if self.config_path else []), 'talk'], 'cannot open the talk box')
+        if not stays:
+            self.mascot.unask()
         self.tick()  # a follow-up question (the other model, a time) shows at once
+
+    @staticmethod
+    def spawn(cmd, trouble):
+        try:
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            print(f'{TITLE}: wise one: {trouble}: {e}', flush=True)
 
     def status(self):
         return self.wise.status()

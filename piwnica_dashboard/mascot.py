@@ -140,8 +140,10 @@ def parse_answer(msg):
 
 
 def ask_js(q):
-    """JS showing question q (wise_one.WiseOne.step()) in the bubble."""
-    slim = {k: q.get(k) for k in ('id', 'head', 'text', 'choices')}
+    """JS showing question q (wise_one.WiseOne.step()) in the bubble. 'kind' picks the look (a
+    conversation shows what the owner said as its head), 'wait' = she is still thinking, 'note' = what
+    her answer changed in her memory, shown under it."""
+    slim = {k: q.get(k) for k in ('id', 'head', 'text', 'choices', 'kind', 'wait', 'note')}
     return f'bubble.ask({json.dumps(slim, ensure_ascii=False)})'
 
 
@@ -225,6 +227,7 @@ class Mascot(Gtk.Window):
         self.add(self.view)
         self.view.load_html(page_html(paths, w, h, sec), 'file:///')
 
+        self.can = reactions(paths['model'], sec, (w, h))  # what react() may play
         self.cut = []  # [x, y, w, h] in window pixels where the window shows nothing (set_cutouts)
         self.bubble = None  # [x, y, w, h] of the speech bubble while it asks: the only part that takes clicks
         self.asking = None  # id of the question on screen
@@ -320,6 +323,11 @@ class Mascot(Gtk.Window):
                 self.log(f'piwnica-dashboard: mascot asked to {" ".join(names)}')
                 self.js(act_js(names))
         return True
+
+    def react(self, names):
+        """Plays these motions / expressions of the model now (the mood of an answer, talk.mood_acts)."""
+        if names and self.ready and not self.paused:
+            self.js(act_js(names))
 
     def pause(self, p):
         """Hidden and frozen while a game runs; back where it was afterwards."""
@@ -504,6 +512,14 @@ def acts(model_path, sec, size=(0, 0)):
             if name and name not in skip:
                 out['emote'].append(name)
     return out
+
+
+def reactions(model_path, sec, size=(0, 0)):
+    """What the character can play when asked to (the mood of one of Wise One's answers): {'motions':
+    every motion group outside Idle that fits the window, 'emotes': every expression}, whatever
+    [mascot] acts leaves her to do by herself. act_skip still leaves names out."""
+    a = acts(model_path, dict(sec, acts=list(ACT_KINDS)), size)
+    return {'motions': a['gesture'] + a['dance'] + a['idle'], 'emotes': a['emote']}
 
 
 def is_clipped(alpha, base, band=2, slack=30, need=40):
