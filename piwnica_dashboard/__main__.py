@@ -342,12 +342,15 @@ def cmd_talk(args, cfg):
     --memory shows what she keeps, --forget drops one of the remembered things."""
     import time
 
-    from . import health, talk, wise_one
+    from . import health, memory_link, talk, wise_one
     sec = cfg.get('wise_one') or {}
     memory = talk.Memory()
     if args.forget is not None:
         _added, gone = memory.learn(forget=[args.forget])
         print(f'forgotten: {gone[0]}' if gone else f'nothing is remembered under number {args.forget}')
+        link = memory_link.from_config(sec) if gone else None
+        if link is not None:
+            link.push(memory)  # the server forgets it too
         return 0 if gone else 1
     if args.memory:
         now = time.time()
@@ -359,6 +362,19 @@ def cmd_talk(args, cfg):
         for e in past[-10:]:
             print(f'  {wise_one.fmt_when(e.get("at") or now, now)}  [{e.get("mood") or "?"}]\n'
                   f'    you: {e["you"]}\n    she: {e["she"]}')
+        link = memory_link.from_config(sec)
+        if link is None:
+            print('memory link: off ([wise_one] link_url), her memory stays on this machine')
+            return 0
+        link.pull(fresh=0)  # asked now, whatever is at hand: this is also how the link is tried out
+        s = link.status()
+        when = wise_one.fmt_when(s['pulled_at'], now) if s['pulled_at'] else 'never'
+        print(f'memory link: {s["url"]}' + ('' if s['token'] else ', no device token')
+              + (f'\n  trouble: {s["error"]}' if s['error'] else '')
+              + f'\n  from the server ({when}): persona {s["persona"]} characters, {s["lessons"]} lessons, '
+                f'{s["summaries"]} summaries, {s["recent"]} exchanges held elsewhere'
+              + '\n  sent from here: '
+              + (f'everything until {wise_one.fmt_when(s["sent_until"], now)}' if s['sent_until'] else 'nothing yet'))
         return 0
     words = ' '.join(args.words).strip()
     if args.here:
@@ -368,7 +384,8 @@ def cmd_talk(args, cfg):
         from .collect import t3code
         w = wise_one.WiseOne(sec, log=lambda s: None)
         w.feed(t3=t3code.waiting(sec.get('t3_home', '~/.t3')), vik=vikunja_now(sec) if sec.get('vikunja_url') else None)
-        r = talk.Talker.for_wise(sec, w, log=lambda s: None).answer(words)
+        # spawn: what is sent to a linked memory goes before this process ends
+        r = talk.Talker.for_wise(sec, w, log=lambda s: None, spawn=lambda fn: fn()).answer(words)
         if not r['text']:
             print(f'piwnica-dashboard: no answer: {r["error"]}', file=sys.stderr)
             return 1

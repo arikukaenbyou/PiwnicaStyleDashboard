@@ -60,6 +60,12 @@ def get_json(url, headers=None, pin=None, timeout=5):
     """GET a JSON document. https with `pin` (sha256 of the server certificate, as openssl prints it):
     the self-signed certificate is accepted only when its fingerprint matches; without a pin the usual
     CA verification applies."""
+    return send_json(url, headers, pin, timeout)
+
+
+def send_json(url, headers=None, pin=None, timeout=5, method='GET', body=None):
+    """get_json for any method: `body` (a document) goes as JSON. The answer's document, None for an empty
+    answer to anything but a GET."""
     u = urllib.parse.urlsplit(url)
     path = (u.path or '/') + (f'?{u.query}' if u.query else '')
     if u.scheme == 'https':
@@ -76,15 +82,20 @@ def get_json(url, headers=None, pin=None, timeout=5):
     else:
         conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
     try:
-        conn.request('GET', path, headers=dict(headers or {}, Accept='application/json'))
+        headers = dict(headers or {}, Accept='application/json')
+        data = None
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode()
+            headers['Content-Type'] = 'application/json'
+        conn.request(method, path, body=data, headers=headers)
         r = conn.getresponse()
-        body = r.read()
+        answer = r.read()
         if r.status >= 400:
             try:
-                msg = json.loads(body).get('message') or json.loads(body).get('error')
+                msg = json.loads(answer).get('message') or json.loads(answer).get('error')
             except (ValueError, AttributeError):
                 msg = None
             raise OSError(f'HTTP {r.status}' + (f' {msg}' if msg else ''))
-        return json.loads(body)
+        return json.loads(answer) if method == 'GET' or answer.strip() else None
     finally:
         conn.close()

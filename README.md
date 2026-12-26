@@ -301,6 +301,14 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   accepted there. With them on, the text of a page she reads is in the same call as what she knows (the titles
   of your tasks and threads), and a page written to mislead a model could try to make her fetch an address that
   carries some of it. Leave them off if that matters to you.
+- **One memory with a server (optional):** `link_url` names a server that keeps her memory too, so the desktop and
+  wherever else she talks to you share it; `link_token_file` holds your device token for it. Before an answer she
+  asks it for what it knows about the two of you (lessons, summaries of earlier conversations, the last exchanges
+  held elsewhere, and her persona when `persona_file` is empty); after an answer the exchange and what you told
+  her to remember go there. Only over https, and the server refuses every account but the owner's. While it is
+  away she answers from what is on this machine and from the last memory it gave. Exchanges from before the
+  link was set are not sent. The route and its fields are in [docs/CONTRACT.md](docs/CONTRACT.md); `talk
+  --memory` tries the link out and says what came.
 - **What it costs:** one call per sentence on `talk_model` (Sonnet 5.6, effort low). Once the week's Claude limit
   for it reaches `limit_gate`%, the lighter `talk_fallback` (Haiku 5.5) answers; `talk_daily` caps the answers a day.
 
@@ -308,7 +316,7 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
 piwnica-dashboard talk                   # the box to write in
 piwnica-dashboard talk co mam dziś?      # the words, straight to the running character
 piwnica-dashboard talk --here co tam?    # her answer in this terminal (the dashboard may be off)
-piwnica-dashboard talk --memory          # what she keeps; --forget N drops remembered thing N
+piwnica-dashboard talk --memory          # what she keeps and how the memory link is; --forget N drops thing N
 ```
 
 The faces and gestures are the model's own motions and expressions, picked by name (`thinking`, `laughing`,
@@ -408,7 +416,9 @@ kliknięcia i omija postać na tapecie (maska holdout).
   `talk_tools = ["WebSearch", "WebFetch"]` pozwala jej zajrzeć do sieci (treść strony trafia wtedy do tego samego
   wywołania co tytuły Twoich zadań i wątków, więc przy wrażliwych danych zostaw to wyłączone). Przy prawie
   zużytym limicie tygodnia odpowiada lżejszy model. `talk --here <słowa>` odpowiada w terminalu, `talk --memory`
-  pokazuje pamięć.
+  pokazuje pamięć. `link_url` łączy jej pamięć z serwerem: przed odpowiedzią pobiera lekcje, streszczenia i
+  ostatnie rozmowy spoza pulpitu, po odpowiedzi dosyła wymianę (tylko właściciel, tylko https; trasa w
+  `docs/CONTRACT.md`).
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.
   Miejsce, które dotyka postaci, wychodzi poza ekran albo nachodzi na inny panel, jest pomijane.
 - **Licencja:** MIT tylko dla kodu. Postać **Wise One** (imię, wizerunek, grafiki, model Live2D) jest chroniona,

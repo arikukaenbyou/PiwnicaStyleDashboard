@@ -3,7 +3,8 @@
 Po co: zmiana po drugiej stronie (ariku.pl, Luneta, Vikunja, Forgejo, dostawcy AI) nie ma psuć pulpitu po cichu.
 Zmieniasz trasę albo pole z tego pliku, to najpierw sprawdź, co tu o nim napisane.
 
-Piwnica tylko czyta: wszystkie zapytania HTTP z listy to `GET` i nic nie jest po drugiej stronie zmieniane.
+Piwnica tylko czyta: zapytania HTTP z listy to `GET` i nic nie jest po drugiej stronie zmieniane. Jedyny
+wyjątek to łącze pamięci Wise One (`POST`, domyślnie wyłączone, sekcja niżej).
 Pola spoza tabel są ignorowane, więc dodanie nowego niczego nie psuje. Przykłady w tym pliku mają wymyślone
 dane i są uruchamiane w `tests/test_contract.py` przez te same funkcje, które czytają prawdziwe odpowiedzi.
 Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kodem.
@@ -16,6 +17,8 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `GET /api/infra/system-updater/status` | ariku.pl | osobny token tylko do odczytu `SYSTEM_UPDATER_STATUS_TOKEN`: plik `[updates] status_token_file` | 10 s | `[updates] interval`, 300 s; 15 s, gdy aktualizacja trwa |
 | `GET /api/companion/now` | ariku.pl | token urządzenia Lunety | 5 s | 60 s |
 | `GET /api/luneta/state?game={game}` | ariku.pl (kontrakt agenta Lunety) | token urządzenia Lunety | 5 s | 300 s, po jednym zapytaniu na grę |
+| `GET /api/luneta/wise-one/memory` | ariku.pl (propozycja, #1546) | token urządzenia Lunety głównego właściciela: plik `[wise_one] link_token_file`; inne konto dostaje 403 | `[wise_one] link_timeout`, 4 s | przed odpowiedzią w rozmowie, najwyżej raz na 30 s |
+| `POST /api/luneta/wise-one/memory` | ariku.pl (propozycja, #1546) | jak wyżej | jak wyżej | po odpowiedzi w rozmowie, gdy jest co wysłać |
 | `GET /api/v1/tasks` | Vikunja | plik `[wise_one] token_file`, inaczej zmienna `VIKUNJA_API_TOKEN` | 10 s | Wise One 300 s, kowadło `[anvil] interval` 60 s; po błędach coraz rzadziej, do 1 h |
 | `GET /api/v1/tasks/{id}/comments` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One |
 | `GET /api/v1/repos/{full}/actions/runs` | Forgejo | plik `[builds] token_file`, inaczej `FORGEJO_API_KEY` (ze środowiska albo z `.env.local` instalacji afterlife) | 10 s | `[builds] interval`, 30 s |
@@ -27,7 +30,7 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `GET /api/oauth/usage` | Anthropic (nieudokumentowane) | token OAuth Claude Code z `[claude] credentials`, tylko odczyt | 10 s | `[claude] interval`, 60 s; po HTTP 429 do 900 s |
 
 Adres ariku.pl to `[afterlife] base_url`, Vikunji `[wise_one] vikunja_url` (puste = wyłączone), Forgejo
-`[builds] forgejo_url`. Odpowiedź z kodem 400 lub wyższym to błąd `HTTP <kod> <message|error>`. Inwentarz, status
+`[builds] forgejo_url`, łącza pamięci `[wise_one] link_url` (puste = wyłączone). Odpowiedź z kodem 400 lub wyższym to błąd `HTTP <kod> <message|error>`. Inwentarz, status
 updatera i limity AI po nieudanym odświeżeniu zostawiają ostatni dobry wynik; reszta jak w swojej sekcji.
 „Wiek” danych liczy się od ostatniego udanego pobrania. Przy trwającej awarii rośnie, a obok widać komunikat błędu.
 
@@ -191,6 +194,61 @@ Bez sieci, z katalogu danych Lunety (to też kontrakt, tylko z agentem na tym ko
   `mediaDoneS`, `mediaTotalS`, `nodes`, `node`, `peer`, `by_scan`, `pid`. Bez pliku: tabela `recordings(status, duration)`
   z `analiza.db`.
 - `logs/luneta.log`: linie `[<czas UTC>…]` z tekstem `heartbeat ok` albo `tray: quit`.
+
+## ariku.pl: pamięć Wise One (`/api/luneta/wise-one/memory`)
+
+Kod: `piwnica_dashboard/memory_link.py` (`view` czyta odpowiedź, `body` składa zapytanie).
+
+**Stan: propozycja z zadania #1546, serwer tej trasy jeszcze nie ma.** Klient działa dopiero po wpisaniu
+`[wise_one] link_url`, a po odpowiedzi 404 pyta ponownie za godzinę.
+
+Po co: rozmowa z Wise One na pulpicie i jej rozmowy z właścicielem gdzie indziej (Discord) mają jedną pamięć.
+Tylko główny właściciel: inne konto dostaje 403, a klient po 401 albo 403 milknie do restartu dashboardu.
+Tylko przez https (zwykłe http wyłącznie do tego samego komputera).
+
+`GET`, czytane pola:
+
+| Pole | Typ | Do czego | Gdy brak |
+|---|---|---|---|
+| `persona` | tekst | prompt systemowy, gdy `[wise_one] persona_file` jest puste | persona z pliku albo zwykła |
+| `lessons[]` | tekst albo `{text}`, od najstarszej | sekcja „lekcje” w wiadomości do modelu: 30 ostatnich, każda do 300 znaków | bez sekcji |
+| `summaries[]` | tekst albo `{at, text}`, `at` ISO 8601 | sekcja „streszczenia”: 3 ostatnie, każde do 1200 znaków | bez sekcji; bez `at` bez daty |
+| `recent[]` | `{at, you, she, source}`, od najstarszej | wymiany spoza pulpitu między ostatnimi rozmowami: 10 ostatnich | bez nich; wpis bez `you` albo `she` pomijany |
+| `recent[].source` | `discord`, `desktop`, … | dopisek miejsca („na Discordzie”); `desktop` to wymiana wysłana z pulpitu, pomijana, bo jest w lokalnym dzienniku | „poza pulpitem” |
+
+`POST`, wysyłane pola (odpowiedź: dowolna z kodem poniżej 400):
+
+| Pole | Typ | Znaczenie |
+|---|---|---|
+| `turns[]` | `{at, you, she}`, `at` ISO 8601 UTC | wymiany z pulpitu po ostatniej wysłanej, najwyżej 20 w zapytaniu; `you` do 1000 znaków, `she` do 1200. Ta sama wymiana (to samo `at`) może przyjść drugi raz i serwer ma ją pominąć |
+| `notes[]` | `{at, text}` | pełna lista tego, co właściciel kazał jej zapamiętać na pulpicie (do 60 pozycji po 200 znaków); zastępuje poprzednią listę z pulpitu |
+
+Wymiany sprzed włączenia łącza nie są wysyłane. Gdy serwer nie odpowiada, rozmowa działa dalej na lokalnej
+pamięci i na ostatniej odpowiedzi serwera (plik `wise-one-link.json`, tylko dla właściciela), a niewysłane
+wymiany idą przy kolejnej odpowiedzi. Po błędzie sieci albo serwera przerwa trwa 300 s, po odmowie (kod 4xx) 1 h.
+
+<!-- przyklad: memory -->
+```json
+{
+  "persona": "Przykładowa persona: życzliwa i konkretna.",
+  "lessons": ["Odpowiadaj krótko.", {"text": "W piątki właściciel nie pracuje."}],
+  "summaries": [{"at": "2026-01-04T20:00:00.000Z", "text": "Rozmowa o planie na tydzień."}],
+  "recent": [
+    {"at": "2026-01-05T10:00:00.000Z", "you": "Przykładowe pytanie", "she": "Przykładowa odpowiedź",
+     "source": "discord"},
+    {"at": "2026-01-05T11:00:00.000Z", "you": "Pytanie z pulpitu", "she": "Odpowiedź z pulpitu",
+     "source": "desktop"}
+  ]
+}
+```
+
+<!-- przyklad: memory-post -->
+```json
+{
+  "turns": [{"at": "2026-01-05T11:00:00.000Z", "you": "Pytanie z pulpitu", "she": "Odpowiedź z pulpitu"}],
+  "notes": [{"at": "2026-01-05T09:00:00.000Z", "text": "Przykładowa notatka"}]
+}
+```
 
 ## Vikunja
 

@@ -50,7 +50,8 @@ DEFAULTS = {
                  'propose_every_h': 3, 'skip_task_h': 24, 'context': True,
                  'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
-                 'talk_daily': 200, 'moods': {}},
+                 'talk_daily': 200, 'moods': {},
+                 'link_url': '', 'link_token_file': '~/.config/piwnica-dashboard/luneta.token', 'link_timeout': 4},
 }
 
 TEMPLATE = """\
@@ -345,6 +346,13 @@ talk_tools = []
 talk_history = 8
 talk_show_min = 3
 talk_daily = 200
+# One memory for the desktop and for where else she talks to you: the address of a server that keeps it
+# (the one in [afterlife] base_url; the route and the fields are in docs/CONTRACT.md) and the file with your device
+# token for it. Before an answer she asks it for what it knows about the two of you (lessons, summaries, the last
+# exchanges held elsewhere, and her persona when persona_file is ""); after an answer the exchange and what you
+# told her to remember go there. Exchanges from before this was set stay on this machine. "" = no server.
+link_url = ""
+link_token_file = "~/.config/piwnica-dashboard/luneta.token"
 # The face and the gesture that go with the mood of an answer (neutral, happy, amused, curious, thinking,
 # surprised, worried, sad, proud, shy, annoyed, sleepy, love): names of the model's motions and expressions;
 # the first motion and the first expression it has are played. Unlisted moods keep the built-in names.
