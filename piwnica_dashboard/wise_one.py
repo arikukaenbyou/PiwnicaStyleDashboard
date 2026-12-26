@@ -573,8 +573,9 @@ class WiseOne:
                 self.talking = None
                 if self.heard:  # the owner went on: the answer is in her journal, the next one covers both
                     self._think(self.heard.pop(0), t)
-                elif r.get('text'):
-                    self._talk_q(text, r['text'], [('reply', 'Odpowiedz'), ('ok', 'OK')], t, mood=r.get('mood'))
+                elif r.get('text'):  # note: what the answer changed in her memory (talk.memo), shown under it
+                    self._talk_q(text, r['text'], [('reply', 'Odpowiedz'), ('ok', 'OK')], t, mood=r.get('mood'),
+                                 **({'note': r['note']} if r.get('note') else {}))
                 else:
                     self._talk_q(text, f'Nie mogę teraz odpowiedzieć: {r.get("error") or "brak odpowiedzi"}.',
                                  [('reply', 'Jeszcze raz'), ('ok', 'OK')], t, mood='worried')

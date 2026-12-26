@@ -63,9 +63,30 @@ def get_json(url, headers=None, pin=None, timeout=5):
     return send_json(url, headers, pin, timeout)
 
 
-def send_json(url, headers=None, pin=None, timeout=5, method='GET', body=None):
-    """get_json for any method: `body` (a document) goes as JSON. The answer's document, None for an empty
-    answer to anything but a GET."""
+def _read(r, max_bytes=None, total=None):
+    """The body of a response, within the bounds send_json describes."""
+    if max_bytes is None and total is None:
+        return r.read()
+    end, parts, size = None if total is None else time.monotonic() + total, [], 0
+    while True:
+        part = r.read1(65536)  # what has come so far: the checks below run between two reads
+        if not part:
+            return b''.join(parts)
+        size += len(part)
+        if max_bytes is not None and size > max_bytes:
+            raise OSError(f'the answer is longer than {max_bytes} bytes')
+        if end is not None and time.monotonic() > end:
+            raise OSError(f'the answer took longer than {total:g} s')
+        parts.append(part)
+
+
+def send_json(url, headers=None, pin=None, timeout=5, method='GET', body=None, max_bytes=None, total=None):
+    """get_json for any method: `body` (a document) goes as JSON. The answer's document; None for an answer
+    to anything but a GET that is empty or is no JSON (nothing is read from it). Every status but 2xx is
+    an error: a redirect is not followed (a token stays with the address it was meant for) and is not
+    taken for "done" either.
+    `max_bytes` and `total` (seconds) bound the size of the answer and the time its body may take, for a
+    caller somebody waits on; `timeout` alone only bounds each single read."""
     u = urllib.parse.urlsplit(url)
     path = (u.path or '/') + (f'?{u.query}' if u.query else '')
     if u.scheme == 'https':
@@ -89,13 +110,24 @@ def send_json(url, headers=None, pin=None, timeout=5, method='GET', body=None):
             headers['Content-Type'] = 'application/json'
         conn.request(method, path, body=data, headers=headers)
         r = conn.getresponse()
-        answer = r.read()
-        if r.status >= 400:
+        ok = 200 <= r.status < 300
+        try:
+            answer = _read(r, max_bytes, total)
+        except OSError:
+            if ok:
+                raise
+            answer = b''  # the status is the trouble to tell
+        if not ok:
             try:
                 msg = json.loads(answer).get('message') or json.loads(answer).get('error')
             except (ValueError, AttributeError):
                 msg = None
             raise OSError(f'HTTP {r.status}' + (f' {msg}' if msg else ''))
-        return json.loads(answer) if method == 'GET' or answer.strip() else None
+        if method == 'GET':
+            return json.loads(answer)
+        try:
+            return json.loads(answer) if answer.strip() else None
+        except ValueError:
+            return None
     finally:
         conn.close()

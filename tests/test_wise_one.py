@@ -465,6 +465,19 @@ class TestWiseOne(unittest.TestCase):
         self.assertEqual(w.answer(a['id'], 'ok'), [])
         self.assertIsNone(w.step())
 
+    def test_what_her_answer_changed_in_her_memory_stands_under_it(self):
+        w = self.talking(lambda text, now: {'text': 'Mam.', 'mood': 'happy', 'error': None,
+                                            'note': 'Zapisane w pamięci: Lubi konkret.\nUsunięte z pamięci: Pije kawę.'})
+        w.said('zapamiętaj, że lubię konkret')
+        self.jobs.pop()()
+        q = w.step()
+        self.assertEqual((q['text'], q['note']), ('Mam.', 'Zapisane w pamięci: Lubi konkret.\nUsunięte z pamięci: Pije kawę.'))
+        w = self.talking(lambda text, now: {'text': 'Hej.', 'mood': 'happy', 'error': None, 'note': None})
+        w.said('hej')
+        self.jobs.pop()()
+        q = w.step()
+        self.assertEqual((q['text'], 'note' in q), ('Hej.', False))
+
     def test_reply_keeps_her_answer_in_sight_and_asks_for_the_box(self):
         w = self.talking()
         w.said('hej')

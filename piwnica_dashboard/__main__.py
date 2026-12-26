@@ -385,11 +385,15 @@ def cmd_talk(args, cfg):
         w = wise_one.WiseOne(sec, log=lambda s: None)
         w.feed(t3=t3code.waiting(sec.get('t3_home', '~/.t3')), vik=vikunja_now(sec) if sec.get('vikunja_url') else None)
         # spawn: what is sent to a linked memory goes before this process ends
-        r = talk.Talker.for_wise(sec, w, log=lambda s: None, spawn=lambda fn: fn()).answer(words)
+        talker = talk.Talker.for_wise(sec, w, log=lambda s: None, spawn=lambda fn: fn())
+        try:
+            r = talker.answer(words)
+        finally:
+            talker.close()
         if not r['text']:
             print(f'piwnica-dashboard: no answer: {r["error"]}', file=sys.stderr)
             return 1
-        print(f'[{r["mood"]}] {r["text"]}')
+        print(f'[{r["mood"]}] {r["text"]}' + (f'\n{r["note"]}' if r['note'] else ''))
         return 0
     if not sec.get('enabled') or not sec.get('talk', True):
         print('piwnica-dashboard: talking is off ([wise_one] enabled and talk); `talk --here <words>` answers in the '

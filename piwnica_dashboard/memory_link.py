@@ -12,6 +12,9 @@ is kept in a private file ($XDG_STATE_HOME/piwnica-dashboard/wise-one-link.json,
 
 What was said before the link was turned on stays on this machine; what she was told to remember for good
 (talk.Memory.notes) is sent whole, since it is one list and not a history.
+
+The dashboard and `piwnica-dashboard talk --here` are two processes with one journal and one state file:
+the file is what holds (each change is merged into it under a lock), and one sending runs at a time.
 """
 import hashlib
 import json
@@ -28,8 +31,9 @@ from .collect.poll import send_json
 ROUTE = '/api/luneta/wise-one/memory'
 FRESH = 30  # seconds a memory just pulled is used as it is: two sentences in a row cost one request
 RETRY = 300  # no request for this long after one that failed
-RETRY_REFUSED = 3600  # ... after the server said no to the request itself (HTTP 4xx): asking again changes nothing
+RETRY_REFUSED = 3600  # ... after the server said no to the request itself (HTTP 3xx, 4xx): asking again changes nothing
 BATCH = 20  # exchanges in one POST
+MAX_ANSWER = 1 << 20  # bytes of an answer that are read: what she takes from it is a few dozen kB
 LESSONS, LESSON_MAX = 30, 300
 SUMMARIES, SUMMARY_MAX = 3, 1200
 RECENT, YOU_MAX, SHE_MAX = 10, 500, 800
@@ -60,10 +64,14 @@ def stamp(at):
 
 
 def _when(value):
-    """Epoch seconds of a time the server gave (ISO 8601, or seconds already), else None."""
-    if isinstance(value, bool):
-        return None
-    return float(value) if isinstance(value, (int, float)) else iso(value)
+    """Epoch seconds of a time the server gave (ISO 8601, or seconds already), else None: also for one
+    this machine could not show (the year 30000, a NaN)."""
+    if isinstance(value, str):
+        try:
+            value = iso(value)
+        except (OverflowError, ValueError):
+            return None
+    return talk._at(value)
 
 
 def _text(item, limit):
@@ -75,8 +83,9 @@ def _text(item, limit):
 
 def view(doc):
     """The server's answer as the talker uses it: {'persona', 'lessons': [text], 'summaries': [{'at', 'text'}],
-    'recent': [{'at', 'you', 'she', 'where'}]}, the newest last and every text cut to size. A field that is
-    missing or has another shape is left out, and so is what this machine sent itself (source "desktop")."""
+    'recent': [{'at', 'you', 'she', 'source', 'where'}]}, the newest last and every text cut to size. A field
+    that is missing or has another shape is left out, and so is what this machine sent itself (source
+    "desktop"). A view put through here again comes out the same: that is how the kept copy is read back."""
     doc = doc if isinstance(doc, dict) else {}
 
     def rows(key):
@@ -87,12 +96,13 @@ def view(doc):
                  for s in rows('summaries')]
     recent = []
     for e in rows('recent'):
-        if not isinstance(e, dict) or e.get('source') == OWN:
+        if not isinstance(e, dict):
             continue
-        you, she, source = _text(e.get('you'), YOU_MAX), _text(e.get('she'), SHE_MAX), e.get('source')
-        if you and she:
-            recent.append({'at': _when(e.get('at')), 'you': you, 'she': she,
-                           'where': WHERE.get(source, ELSEWHERE) if isinstance(source, str) else ELSEWHERE})
+        you, she = _text(e.get('you'), YOU_MAX), _text(e.get('she'), SHE_MAX)
+        source = talk._s(e['source'], 40) if isinstance(e.get('source'), str) else None
+        if you and she and source != OWN:
+            recent.append({'at': _when(e.get('at')), 'you': you, 'she': she, 'source': source,
+                           'where': WHERE.get(source, ELSEWHERE)})
     return {'persona': persona.strip()[:talk.PERSONA_MAX] if isinstance(persona, str) else '',
             'lessons': [t for t in (_text(x, LESSON_MAX) for x in rows('lessons')) if t][-LESSONS:],
             'summaries': [s for s in summaries if s['text']][-SUMMARIES:],
@@ -103,6 +113,24 @@ def body(turns, notes):
     """The POST document for these journal entries (talk.Memory.all) and remembered things (.notes)."""
     return {'turns': [{'at': stamp(e.get('at') or 0), 'you': e['you'], 'she': e['she']} for e in turns],
             'notes': [{'at': stamp(n.get('at') or 0), 'text': n['text']} for n in notes]}
+
+
+def mark(e):
+    """What tells one exchange of the journal from every other: the last one sent is found again by it,
+    whatever the clock did meanwhile."""
+    return hashlib.sha256(json.dumps([e.get('at'), e['you'], e['she']], ensure_ascii=False).encode()).hexdigest()[:24]
+
+
+def pending(past, st):
+    """The exchanges of the journal `past` the server does not have yet: those after the last one sent
+    (st['sent_mark']), and when that one is not in the journal any more, those later than it
+    (st['sent_until']). One without a time (a line broken by hand) is never sent."""
+    sent, until = st.get('sent_mark'), st.get('sent_until') or 0
+    if isinstance(sent, str):
+        for i in range(len(past) - 1, -1, -1):
+            if mark(past[i]) == sent:
+                return [e for e in past[i + 1:] if e.get('at') is not None]
+    return [e for e in past if e.get('at') is not None and e['at'] > until]
 
 
 def from_config(sec, log=print, env=os.environ, **kw):
@@ -128,33 +156,63 @@ class MemoryLink:
         self.token_file, self.token = token_file, None
         self.path = path or link_path()
         self.fetch, self.clock, self.log, self.timeout = fetch or send_json, clock, log, float(timeout)
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # the fields below
+        self.pushing = threading.Lock()  # one push() at a time: a second one waits and sends what is left
         self.retry_at = 0.0  # no request before this time
         self.error = None  # the last trouble, None once a request went through
         self.off = None  # why nothing is asked any more in this run: the server refuses this token
-        self.st = self._read()  # {'doc': view(), 'pulled_at', 'sent_until', 'notes_sent'}
+        self.unsaved = {}  # fields the file could not take (a full disk): they go with the next write
+        self.st = self._load()  # {'doc': view(), 'pulled_at', 'sent_until', 'sent_mark', 'notes_sent'}
 
     def begin(self, memory):
         """With her journal at hand, before the first answer. Linked for the first time: what the journal
         holds by now was said before the link and stays on this machine."""
         with self.lock:
-            if not isinstance(self.st.get('sent_until'), (int, float)):
-                self.st['sent_until'] = max([e['at'] for e in memory.all() if isinstance(e.get('at'), (int, float))] or [0])
-                self._save()
+            if 'sent_until' in self._look():
+                return
+            past = memory.all()
+            self._keep(unless='sent_until', sent_until=max([e['at'] for e in past if e.get('at') is not None] or [0]),
+                       **({'sent_mark': mark(past[-1])} if past else {}))
 
-    def _read(self):
+    def _load(self):
+        """The state in the file, only what has the right shape: a file somebody broke costs her the memory
+        the server gave last, never an answer."""
         try:
             with open(self.path, encoding='utf-8') as f:
                 st = json.load(f)
         except (OSError, ValueError):
             return {}
-        return st if isinstance(st, dict) else {}
+        if not isinstance(st, dict):
+            return {}
+        out = {'doc': view(st['doc'])} if isinstance(st.get('doc'), dict) else {}
+        out.update({k: talk._at(st.get(k)) for k in ('pulled_at', 'sent_until') if talk._at(st.get(k)) is not None})
+        out.update({k: st[k] for k in ('sent_mark', 'notes_sent') if isinstance(st.get(k), str)})
+        return out
 
-    def _save(self):
+    def _look(self):
+        """The state as the file has it now (another process may have moved it on), with what this one
+        could not write down; without a readable file, the state this process had."""
+        disk = self._load()
+        if disk:
+            self.st = dict(disk, **self.unsaved)
+        return self.st
+
+    def _keep(self, unless=None, **changes):
+        """These fields into the file, the others left as another process wrote them; none of them when the
+        file has the field `unless` by now (another process was first). False when it could not be written."""
         try:
-            talk._write(self.path, json.dumps(self.st, ensure_ascii=False))
+            with talk._held(self.path):
+                st = dict(self._load(), **self.unsaved)
+                if unless not in st:
+                    st.update(changes)
+                talk._write(self.path, json.dumps(st, ensure_ascii=False))
+                self.st, self.unsaved = st, {}
+            return True
         except OSError as e:
+            self.unsaved.update(changes)
+            self.st = dict(self.st, **changes)
             self._say(f'cannot write {self.path}: {e}')
+            return False
 
     def _say(self, msg):
         """Into the log, once for the same trouble in a row."""
@@ -170,17 +228,27 @@ class MemoryLink:
             return None
         return {'Authorization': f'Bearer {self.token}'}
 
+    def _send(self, auth, method='GET', body=None):
+        """One request. An answer that is too long or comes too slowly is an error like any other."""
+        return self.fetch(self.url, auth, timeout=self.timeout, method=method, body=body, max_bytes=MAX_ANSWER,
+                          total=2 * self.timeout)
+
     def _failed(self, e, now):
         msg = str(e) if str(e).startswith('HTTP ') else f'{type(e).__name__}: {e}'
+        if self.token:  # a server may repeat what it was sent: the token stays out of the log, whole and in part
+            msg = msg.replace(self.token, '<token>')
         m = re.match(r'HTTP (\d{3})', msg)
         status = int(m.group(1)) if m else 0
         if status in (401, 403):
             self.off = True  # not this token's memory: asking again only knocks on a closed door
-        refused = 400 <= status < 500 and status not in (408, 429)
+        # a redirect is a refusal too: the token is not carried to another address
+        refused = 300 <= status < 500 and status not in (408, 429)
         self.retry_at = now + (RETRY_REFUSED if refused else RETRY)
         self._say(msg[:120] + (', off until the dashboard restarts' if self.off else ''))
 
     def _may(self, now):
+        if self.retry_at - now > RETRY_REFUSED:  # the clock was set back: the pause would last until it caught up
+            self.retry_at = 0.0
         return not self.off and now >= self.retry_at
 
     def pull(self, now=None, fresh=FRESH):
@@ -188,23 +256,22 @@ class MemoryLink:
         seconds, otherwise (and while the server is away) the last one known. None before the first ever."""
         now = self.clock() if now is None else now
         with self.lock:
-            last = self.st['doc'] if isinstance(self.st.get('doc'), dict) else None
-            pulled = self.st.get('pulled_at')
-            if not self._may(now) or (isinstance(pulled, (int, float)) and 0 <= now - pulled < fresh):
+            st = self._look()
+            last, pulled = st.get('doc'), st.get('pulled_at')
+            if not self._may(now) or (pulled is not None and 0 <= now - pulled < fresh):
                 return last
             auth = self._auth()
         if auth is None:
             return last
         try:
-            doc = view(self.fetch(self.url, auth, timeout=self.timeout))
+            doc = view(self._send(auth))
         except Exception as e:  # noqa: BLE001 -- an answer neither waits for this server nor fails with it
             with self.lock:
                 self._failed(e, now)
             return last
         with self.lock:
-            self.st.update(doc=doc, pulled_at=now)
-            self.error = None
-            self._save()
+            if self._keep(doc=doc, pulled_at=now):
+                self.error = None
         return doc
 
     def push(self, memory, now=None):
@@ -212,43 +279,59 @@ class MemoryLink:
         and the remembered things when they changed. The number of exchanges sent."""
         now = self.clock() if now is None else now
         self.begin(memory)
+        with self.lock:
+            if not self._may(now):
+                return 0
         sent = 0
-        for _ in range(5):  # at most 100 exchanges a call, the rest goes with the next answer
+        try:
+            # one sending at a time, in this process and next to it: two at once would send the same
+            # exchanges twice and could leave the server with the older list of remembered things
+            with self.pushing, talk._held(f'{self.path}.push'):
+                for _ in range(5):  # at most 100 exchanges a call, the rest goes with the next answer
+                    n = self._push_batch(memory, now)
+                    sent += n or 0
+                    if n is None or n < BATCH:
+                        break
+        except OSError as e:  # no lock file: nothing of the state could be written either
             with self.lock:
-                if not self._may(now):
-                    return sent
-                on_disk = self._read().get('sent_until')  # `talk --here` in another process may have sent some
-                until = max(self.st['sent_until'], on_disk if isinstance(on_disk, (int, float)) else 0)
-                turns = [e for e in memory.all() if isinstance(e.get('at'), (int, float)) and e['at'] > until][:BATCH]
-                notes = memory.notes()
-                key = hashlib.sha256(json.dumps(notes, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-                had = self.st.get('notes_sent')
-                if not turns and (key == had or (had is None and not notes)):  # nothing new; never an empty POST
-                    return sent
-                auth = self._auth()
-            if auth is None:
-                return sent
-            try:
-                self.fetch(self.url, auth, timeout=self.timeout, method='POST', body=body(turns, notes))
-            except Exception as e:  # noqa: BLE001 -- the journal keeps them: they go with a later answer
-                with self.lock:
-                    self._failed(e, now)
-                return sent
-            with self.lock:
-                self.st.update(sent_until=max([until] + [e['at'] for e in turns]), notes_sent=key)
-                self.error = None
-                self._save()
-            sent += len(turns)
-            if len(turns) < BATCH:
-                break
+                self._say(f'cannot write next to {self.path}: {e}')
         return sent
+
+    def _push_batch(self, memory, now):
+        """One POST: the number of exchanges it carried, None when nothing was left or it could not go."""
+        with self.lock:
+            if not self._may(now):
+                return None
+            st = self._look()
+            turns, notes = pending(memory.all(), st)[:BATCH], memory.notes()
+            key = hashlib.sha256(json.dumps(notes, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            had = st.get('notes_sent')
+            if not turns and (key == had or (had is None and not notes)):  # nothing new; never an empty POST
+                return None
+            auth = self._auth()
+        if auth is None:
+            return None
+        try:
+            self._send(auth, 'POST', body(turns, notes))
+        except Exception as e:  # noqa: BLE001 -- the journal keeps them: they go with a later answer
+            with self.lock:
+                self._failed(e, now)
+            return None
+        with self.lock:
+            changes = {'notes_sent': key}
+            if turns:  # sent_until never goes back: after the clock did, the mark alone says where she is
+                changes.update(sent_mark=mark(turns[-1]), sent_until=max([st.get('sent_until') or 0] + [e['at'] for e in turns]))
+            if self._keep(**changes):
+                self.error = None
+        return len(turns)
 
     def status(self):
         """For `piwnica-dashboard talk --memory`: what the link has and what troubles it."""
         with self.lock:
-            doc = self.st['doc'] if isinstance(self.st.get('doc'), dict) else {}
+            st = self._look()
+            doc = st.get('doc') or {}
             return {'url': self.url, 'token': (self.token or read_token(self.token_file)) is not None,
-                    'pulled_at': self.st.get('pulled_at'), 'sent_until': self.st.get('sent_until'),
+                    'pulled_at': st.get('pulled_at'), 'sent_until': st.get('sent_until'),
                     'persona': len(doc.get('persona') or ''), 'lessons': len(doc.get('lessons') or ()),
                     'summaries': len(doc.get('summaries') or ()), 'recent': len(doc.get('recent') or ()),
                     'error': self.error}

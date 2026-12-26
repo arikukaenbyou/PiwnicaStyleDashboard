@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -33,8 +34,9 @@ class Server:
     def __init__(self, doc=None):
         self.doc, self.calls, self.fail = DOC if doc is None else doc, [], None
 
-    def __call__(self, url, headers=None, pin=None, timeout=5, method='GET', body=None):
-        self.calls.append({'method': method, 'url': url, 'headers': headers, 'timeout': timeout, 'body': body})
+    def __call__(self, url, headers=None, pin=None, timeout=5, method='GET', body=None, max_bytes=None, total=None):
+        self.calls.append({'method': method, 'url': url, 'headers': headers, 'timeout': timeout, 'body': body,
+                           'max_bytes': max_bytes, 'total': total})
         if self.fail is not None:
             raise self.fail
         return self.doc if method == 'GET' else None
@@ -68,7 +70,8 @@ class TestView(unittest.TestCase):
         self.assertEqual((v['persona'], v['lessons']), ('Jestem Ktoś z serwera.', ['Mów krótko.', 'W piątki nie pracuje.']))
         self.assertEqual(v['summaries'], [{'at': NOON - 86400, 'text': 'Rozmowa o planie tygodnia.'}])
         # what this machine sent itself is not read back
-        self.assertEqual(v['recent'], [{'at': NOON - 3600, 'you': 'jak tam serwer?', 'she': 'Stoi.', 'where': 'na Discordzie'}])
+        self.assertEqual(v['recent'], [{'at': NOON - 3600, 'you': 'jak tam serwer?', 'she': 'Stoi.', 'source': 'discord',
+                                        'where': 'na Discordzie'}])
 
     def test_only_the_newest_and_never_longer_than_the_limits(self):
         v = ml.view({'persona': 'p' * 20000, 'lessons': [f'lekcja {i} ' + 'x' * 400 for i in range(40)],
@@ -91,7 +94,25 @@ class TestView(unittest.TestCase):
         v = ml.view({'summaries': [{'at': 'kiedyś', 'text': 'bez daty'}, {'at': True, 'text': 'też'}, {'at': NOON, 'text': 'z'}],
                      'recent': [{'you': 'a', 'she': 'b', 'source': ['discord'], 'at': 'nie data'}]})
         self.assertEqual([s['at'] for s in v['summaries']], [None, None, NOON])
-        self.assertEqual(v['recent'], [{'at': None, 'you': 'a', 'she': 'b', 'where': 'poza pulpitem'}])
+        self.assertEqual(v['recent'], [{'at': None, 'you': 'a', 'she': 'b', 'source': None, 'where': 'poza pulpitem'}])
+
+    def test_a_view_read_again_is_the_same(self):
+        v = ml.view(DOC)
+        self.assertEqual(ml.view(v), v)
+        self.assertEqual(ml.view(json.loads(json.dumps(v))), v)  # the way it comes back from the state file
+        # what this machine sent, however the server spells it, on the first reading and on every later one
+        self.assertEqual(ml.view({'recent': [{'you': 'a', 'she': 'b', 'source': ' desktop\n'}]})['recent'], [])
+        self.assertEqual(len(ml.view({'recent': [{'you': 'a', 'she': 'b', 'source': 's' * 900}]})['recent'][0]['source']), 40)
+
+    def test_a_time_this_machine_cannot_show_is_no_time(self):
+        for at in (float('nan'), float('inf'), -1, 1e300, 4102444800, '30000-01-01T00:00:00Z', '9999-12-31T23:59:59Z',
+                   '0001-01-01T00:00:00', 'kiedyś', True, [], {}):
+            with self.subTest(at=at):
+                v = ml.view({'summaries': [{'at': at, 'text': 's'}], 'recent': [{'at': at, 'you': 'a', 'she': 'b'}]})
+                self.assertEqual((v['summaries'][0]['at'], v['recent'][0]['at']), (None, None))
+                msg = talk.prompt('hej', NOON, recent=v['recent'], summaries=v['summaries'])  # nothing later trips on it
+                self.assertIn('[Streszczenia waszych wcześniejszych rozmów]\ns\n', msg)
+                self.assertIn('(poza pulpitem)\nWłaściciel: a\nTy: b', msg)
 
     def test_times_go_out_the_way_the_server_writes_them(self):
         self.assertEqual(ml.stamp(afterlife.iso('2026-01-05T11:00:00Z')), '2026-01-05T11:00:00.000Z')
@@ -132,7 +153,10 @@ class TestPull(Tmp):
         self.assertEqual((call['method'], call['url'], call['headers'], call['timeout'], call['body']),
                          ('GET', 'https://server.example/api/luneta/wise-one/memory', {'Authorization': f'Bearer {TOKEN}'},
                           4.0, None))
+        self.assertEqual((call['max_bytes'], call['total']), (ml.MAX_ANSWER, 8.0))  # an answer somebody waits for
         self.assertEqual(stat.S_IMODE(os.stat(link.path).st_mode), 0o600)
+        with open(link.path, encoding='utf-8') as f:
+            self.assertNotIn(TOKEN, f.read())
         self.now += ml.FRESH - 1
         self.assertEqual(link.pull(), v)
         self.assertEqual(len(self.server.calls), 1)
@@ -173,6 +197,69 @@ class TestPull(Tmp):
         self.assertEqual(len(self.server.calls), 1)
         self.assertEqual(self.logs, ['piwnica-dashboard: wise one memory link: HTTP 403 not the owner, '
                                      'off until the dashboard restarts'])
+
+    def test_the_token_stays_out_of_the_log_also_when_a_server_repeats_it(self):
+        link = self.link()
+        self.server.fail = OSError(f'HTTP 400 unknown token {TOKEN}')
+        link.pull()
+        self.assertEqual(self.logs, ['piwnica-dashboard: wise one memory link: HTTP 400 unknown token <token>'])
+        self.assertNotIn(TOKEN, str(link.status()))
+        self.server.fail = OSError('HTTP 400 ' + 'x' * 90 + f' {TOKEN}')  # where the message is cut: not a part of it either
+        self.now += ml.RETRY_REFUSED
+        link.pull()
+        self.assertNotIn(TOKEN[:8], self.logs[-1])
+        self.assertEqual(len(self.logs), 2)
+
+    def test_a_redirect_is_a_refusal_the_token_goes_nowhere_else(self):
+        link = self.link()
+        self.server.fail = OSError('HTTP 302')
+        link.pull()
+        self.now += ml.RETRY_REFUSED - 1
+        link.pull()
+        self.assertEqual(len(self.server.calls), 1)
+        self.now += 1
+        link.pull()
+        self.assertEqual(len(self.server.calls), 2)
+
+    def test_a_clock_set_back_does_not_silence_the_link(self):
+        link = self.link()
+        link.pull()
+        self.server.fail = OSError('HTTP 404')
+        self.now += 60
+        link.pull()  # it rests for an hour from this moment
+        self.server.fail = None
+        self.now -= 30 * 86400  # the clock was a month ahead and was put right
+        self.assertEqual(link.pull()['persona'], 'Jestem Ktoś z serwera.')
+        # neither "asked a moment ago" nor "resting" by a clock that is gone
+        self.assertEqual((len(self.server.calls), link.status()['pulled_at']), (3, self.now))
+
+    def test_a_state_file_somebody_broke_costs_her_no_answer(self):
+        path = self.link().path
+        os.makedirs(os.path.dirname(path))
+        self.server.fail = OSError('away')
+        for text in ('nonsense', '[1, 2]',
+                     '{"doc": 5, "pulled_at": "wczoraj", "sent_until": [], "sent_mark": 7, "notes_sent": {}}'):
+            with self.subTest(text=text):
+                with open(path, 'w') as f:
+                    f.write(text)
+                link = self.link()
+                self.assertIsNone(link.pull())
+                self.assertEqual((link.status()['pulled_at'], link.status()['sent_until']), (None, None))
+                self.now += ml.RETRY
+        with open(path, 'w') as f:  # single fields of another shape: the rest is still used
+            f.write('{"doc": {"persona": 5, "lessons": "x", "summaries": [{"at": NaN, "text": "s"}], "recent": '
+                    '[{"at": 1e300, "you": "a", "she": "b", "source": "discord"}, {"you": 1, "she": 2}, "x"]}, '
+                    '"pulled_at": Infinity, "sent_until": -1}')
+        link = self.link()
+        v = link.pull()
+        self.assertEqual(v, {'persona': '', 'lessons': [], 'summaries': [{'at': None, 'text': 's'}],
+                             'recent': [{'at': None, 'you': 'a', 'she': 'b', 'source': 'discord', 'where': 'na Discordzie'}]})
+        talk.prompt('hej', NOON, recent=v['recent'], summaries=v['summaries'])
+        self.assertEqual(link.push(self.memory()), 0)
+        self.server.fail = None
+        self.now += ml.RETRY
+        self.assertEqual(link.pull()['persona'], 'Jestem Ktoś z serwera.')  # and the file is whole again
+        self.assertEqual(self.link().status()['lessons'], 2)
 
     def test_a_server_without_the_route_is_asked_again_in_an_hour(self):
         link = self.link()
@@ -269,6 +356,137 @@ class TestPush(Tmp):
         self.assertEqual([len(b['turns']) for b in self.server.sent()], [20, 20, 5])
         self.assertEqual(self.server.sent()[1]['turns'][0]['you'], 'pytanie 20')
 
+    def test_a_redirect_is_not_taken_for_sent(self):
+        m, link = self.memory(), self.link()
+        link.begin(m)
+        m.add('pytanie', 'Tak.', 'happy', NOON + 1)
+        self.now += 5
+        self.server.fail = OSError('HTTP 301')
+        self.assertEqual(link.push(m), 0)
+        self.server.fail = None
+        self.now += ml.RETRY_REFUSED - 1
+        self.assertEqual((link.push(m), len(self.server.calls)), (0, 1))
+        self.now += 1
+        self.assertEqual(link.push(m), 1)
+        self.assertEqual([t['you'] for t in self.server.sent()[-1]['turns']], ['pytanie'])
+
+    def test_the_clock_set_back_loses_no_exchange(self):
+        m, link = self.memory(), self.link()
+        link.begin(m)
+        m.add('przed', 'Raz.', 'happy', NOON + 10)
+        self.now += 20
+        self.assertEqual(link.push(m), 1)
+        self.now -= 7200  # the clock goes back two hours
+        m.add('po cofnięciu', 'Dwa.', 'happy', self.now)  # earlier than the last one sent, by the clock
+        self.assertEqual(link.push(m), 1)
+        self.assertEqual([t['you'] for t in self.server.sent()[-1]['turns']], ['po cofnięciu'])
+        # found by what was said, so never twice; the time of the last one sent does not go back
+        self.assertEqual((link.push(m), self.link().push(m), link.status()['sent_until']), (0, 0, NOON + 10))
+
+    def test_without_the_last_one_sent_in_the_journal_the_time_decides(self):
+        m, link = self.memory(), self.link()
+        link.begin(m)
+        m.add('pierwsze', 'Raz.', 'happy', NOON + 1)
+        self.now += 5
+        self.assertEqual(link.push(m), 1)
+        os.remove(m.log)  # the owner cleared her journal
+        m.add('po sprzątaniu', 'Dwa.', 'happy', NOON + 60)
+        self.now += 60
+        self.assertEqual(link.push(m), 1)
+        self.assertEqual([t['you'] for t in self.server.sent()[-1]['turns']], ['po sprzątaniu'])
+
+    def test_a_line_broken_by_hand_is_not_sent_and_holds_nothing_up(self):
+        m, link = self.memory(), self.link()
+        link.begin(m)
+        m.add('dobre', 'Raz.', 'happy', NOON + 1)
+        with open(m.log, 'a', encoding='utf-8') as f:
+            f.write('{"at": "wczoraj", "you": "bez czasu", "she": "?"}\n{"at": 1e300, "you": "za daleko", "she": "?"}\n'
+                    'nonsense\n')
+        m.add('też dobre', 'Dwa.', 'happy', NOON + 2)
+        with open(m.log, 'a', encoding='utf-8') as f:
+            f.write('{"at": null, "you": "ostatnie bez czasu", "she": "?"}\n')
+        self.now += 5
+        self.assertEqual(link.push(m), 2)
+        self.assertEqual([t['you'] for t in self.server.sent()[0]['turns']], ['dobre', 'też dobre'])
+        self.assertEqual((link.push(m), len(self.server.calls)), (0, 1))
+
+    def test_two_sendings_at_once_go_one_after_the_other(self):
+        m, link = self.memory(), self.link()
+        link.begin(m)
+        m.add('pierwsze', 'Raz.', 'happy', NOON + 1)
+        m.learn(['stara notatka'], at=NOON + 1)
+        self.now += 5
+        gate, inside, flying = threading.Event(), threading.Event(), [0, 0]  # in flight now, the most at once
+
+        def slow(url, headers=None, **kw):
+            flying[0] += 1
+            flying[1] = max(flying)
+            inside.set()
+            gate.wait(10)
+            try:
+                return self.server(url, headers, **kw)
+            finally:
+                flying[0] -= 1
+
+        link.fetch = slow
+        first = threading.Thread(target=link.push, args=(m,))
+        first.start()
+        self.assertTrue(inside.wait(10))  # the first POST is on its way
+        m.learn(['nowa notatka'], forget=[1], at=NOON + 2)  # she is told something else meanwhile
+        m.add('drugie', 'Dwa.', 'happy', NOON + 3)
+        second = threading.Thread(target=link.push, args=(m,))
+        second.start()
+        second.join(0.3)
+        self.assertTrue(second.is_alive())  # it waits for the first
+        gate.set()
+        first.join(10)
+        second.join(10)
+        self.assertEqual((first.is_alive(), second.is_alive(), flying), (False, False, [0, 1]))
+        sent = self.server.sent()
+        self.assertEqual([[t['you'] for t in b['turns']] for b in sent], [['pierwsze'], ['drugie']])
+        # the server is left with the newest list of remembered things, not with the one that was slower
+        self.assertEqual([[n['text'] for n in b['notes']] for b in sent], [['stara notatka'], ['nowa notatka']])
+        self.assertEqual((link.push(m), len(self.server.sent())), (0, 2))
+
+    def test_asking_does_not_undo_what_another_process_sent(self):
+        m, dashboard = self.memory(), self.link()
+        dashboard.begin(m)
+        dashboard.pull()
+        m.add('z terminala', 'Jasne.', 'happy', NOON + 1)
+        self.now += ml.FRESH + 1
+        self.assertEqual(self.link().push(m), 1)  # `talk --here`: its own process, the same files
+        dashboard.pull()  # writes the memory it got next to what the other one wrote, not over it
+        with open(dashboard.path, encoding='utf-8') as f:
+            st = json.load(f)
+        self.assertEqual((st['sent_until'], st['sent_mark'], st['pulled_at']), (NOON + 1, ml.mark(m.all()[-1]), self.now))
+        self.assertEqual((dashboard.push(m), len(self.server.sent())), (0, 1))
+
+    def test_what_the_state_file_could_not_take_is_not_sent_twice(self):
+        m, link = self.memory(), self.link()
+        link.begin(m)
+        m.add('pytanie', 'Tak.', 'happy', NOON + 1)
+        self.now += 5
+        write = talk._write
+
+        def full(path, text):
+            if path == link.path:
+                raise OSError(28, 'No space left on device')
+            write(path, text)
+
+        with mock.patch.object(talk, '_write', full):
+            self.assertEqual(link.push(m), 1)
+            self.assertEqual((link.push(m), len(self.server.sent())), (0, 1))  # this run still knows
+            self.assertIn('cannot write', link.status()['error'])
+            self.now += ml.FRESH + 1
+            link.pull()
+        self.assertEqual(len([s for s in self.logs if 'cannot write' in s]), 1)  # said once
+        m.add('następne', 'Tak.', 'happy', NOON + 50)
+        self.now += 50
+        self.assertEqual(link.push(m), 1)  # the disk is back: what was owed is written with the rest
+        self.assertEqual([t['you'] for t in self.server.sent()[-1]['turns']], ['następne'])
+        self.assertIsNone(link.status()['error'])
+        self.assertEqual((self.link().push(m), self.link().status()['recent']), (0, 1))  # another process reads it there
+
     def test_what_another_process_sent_is_not_sent_again(self):
         m, dashboard = self.memory(), self.link()
         dashboard.begin(m)
@@ -363,6 +581,16 @@ class TestTalkerWithALink(Tmp):
         t.answer('jesteś?')
         self.assertEqual([t['you'] for t in self.server.sent()[-1]['turns']], ['hej', 'jesteś?'])
 
+    def test_odd_times_from_the_server_cost_no_answer(self):
+        self.server.doc = {'summaries': [{'at': 1e300, 'text': 'Kiedyś.'}],
+                           'recent': [{'at': float('nan'), 'you': 'a', 'she': 'b', 'source': 'discord'}]}
+        t = self.talker(self.link())
+        self.assertEqual(t.answer('hej')['text'], 'Pamiętam.')
+        msg = self.asked[0][1]['input']
+        self.assertIn('[Streszczenia waszych wcześniejszych rozmów]\nKiedyś.\n', msg)
+        self.assertIn('(na Discordzie)\nWłaściciel: a\nTy: b', msg)
+        self.assertEqual(self.talker(self.link()).answer('i znowu')['text'], 'Pamiętam.')  # also from the kept copy
+
     def test_an_answer_that_failed_sends_nothing(self):
         t = self.talker(self.link())
         self.out = 'to nie JSON'
@@ -409,6 +637,28 @@ class TestCli(Tmp):
         self.assertNotIn(TOKEN, out)
         self.server.fail = OSError('HTTP 404')
         self.assertIn('trouble: HTTP 404', self.run_cli('--memory', config=self.linked())[1])
+
+    def test_here_uses_her_linked_memory_sends_the_exchange_and_leaves_no_file(self):
+        asked = []
+
+        def run(cmd, **kw):
+            with open(cmd[cmd.index('--system-prompt-file') + 1], encoding='utf-8') as f:
+                asked.append((f.read(), kw['input']))
+            return Done(json.dumps({'structured_output': {'text': 'Pamiętam.', 'mood': 'happy', 'remember': ['Pije yerbę.']}}))
+
+        config = self.linked() + f'context = false\nt3_home = "{self.dir}/t3"\n'
+        with mock.patch.object(talk.subprocess, 'run', run):
+            code, out = self.run_cli('--here', 'co', 'pamiętasz?', config=config)
+        self.assertEqual((code, out), (0, '[happy] Pamiętam.\nZapisane w pamięci: Pije yerbę.\n'))
+        system, msg = asked[0]
+        self.assertTrue(system.startswith('Jestem Ktoś z serwera.'))
+        self.assertIn(', na Discordzie)\nWłaściciel: jak tam serwer?\nTy: Stoi.', msg)  # the clock here is the real one
+        self.assertEqual([c['method'] for c in self.server.calls], ['GET', 'POST'])
+        sent = self.server.sent()[0]
+        self.assertEqual(([(t['you'], t['she']) for t in sent['turns']], [n['text'] for n in sent['notes']]),
+                         ([('co pamiętasz?', 'Pamiętam.')], ['Pije yerbę.']))
+        self.assertEqual(os.listdir(os.path.join(self.dir, 'run', 'piwnica-dashboard')), [])  # her prompt went with the run
+        self.assertNotIn(TOKEN, out)
 
     def test_forgetting_tells_the_server(self):
         env = {'XDG_STATE_HOME': os.path.join(self.dir, 'state')}

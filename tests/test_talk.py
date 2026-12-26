@@ -8,7 +8,9 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -95,6 +97,45 @@ class TestMemory(Tmp):
         self.assertEqual(mode(m.log), 0o600)
         self.assertEqual(self.memory().all()[0]['she'], 'Żyję.')  # another process, a restart: still there
 
+    def test_a_line_somebody_broke_by_hand_is_read_without_its_time_or_left_out(self):
+        m = self.memory()
+        m.add('dobre', 'Tak.', 'happy', NOON)
+        with open(m.log, 'a', encoding='utf-8') as f:
+            f.write('{"at": "wczoraj", "you": "bez czasu", "she": "Hm."}\n{"at": 1e300, "you": "za daleko", "she": "Hm."}\n'
+                    '{"at": NaN, "you": "nan", "she": "Hm."}\n{"at": true, "you": "prawda", "she": "Hm."}\n'
+                    '{"at": -5, "you": "przed epoką", "she": "Hm."}\n'
+                    '{"at": 5, "you": 7, "she": "liczba"}\n{"at": 5, "you": "sama", "she": null}\n[1, 2]\n')
+        self.assertEqual([(e['you'], e['at']) for e in m.all()],
+                         [('dobre', NOON), ('bez czasu', None), ('za daleko', None), ('nan', None), ('prawda', None),
+                          ('przed epoką', None)])
+        m.add('dalej', 'Tak.', 'happy', NOON + 1)  # and she goes on writing after them
+        self.assertEqual(m.all()[-1]['you'], 'dalej')
+
+    def test_what_an_answer_changed_in_her_memory_is_written_down_with_it(self):
+        m = self.memory()
+        m.add('zapamiętaj', 'Mam.', 'happy', NOON, kept=['Lubi konkret.'], forgot=['Pije kawę.'])
+        m.add('hej', 'Hej.', 'happy', NOON + 1)
+        self.assertEqual([(e.get('kept'), e.get('forgot')) for e in m.all()], [(['Lubi konkret.'], ['Pije kawę.']), (None, None)])
+        self.assertEqual(talk.memo(['Lubi konkret.', 'x' * 300], ['Pije kawę.']),
+                         'Zapisane w pamięci: Lubi konkret.; ' + 'x' * 89 + '…\nUsunięte z pamięci: Pije kawę.')
+        self.assertEqual((talk.memo([], ['a']), talk.memo([], [])), ('Usunięte z pamięci: a', None))
+
+    def test_two_processes_writing_at_once_lose_nothing(self):
+        # as two processes: each Memory has its own lock in memory, only the lock on the file is shared
+        def work(m, who):
+            for i in range(25):
+                m.learn([f'{who} {i}'], at=NOON)
+                m.add(f'{who} {i}', 'Tak.', 'happy', NOON + i)
+
+        threads = [threading.Thread(target=work, args=(self.memory(), who)) for who in 'ab']
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(20)
+        m = self.memory()
+        self.assertEqual(sorted(e['you'] for e in m.all()), sorted(f'{who} {i}' for who in 'ab' for i in range(25)))
+        self.assertEqual(sorted(n['text'] for n in m.notes()), sorted(f'{who} {i}' for who in 'ab' for i in range(25)))
+
     def test_a_long_journal_is_cut_to_the_newest(self):
         m = self.memory(keep=10)
         for i in range(40):
@@ -132,6 +173,12 @@ class TestMemory(Tmp):
         with open(m.notes_file, 'w') as f:
             f.write('nonsense')
         self.assertEqual(m.notes(), [])
+        with open(m.notes_file, 'w') as f:  # single entries of another shape: the others are still hers
+            f.write('[{"at": "kiedyś", "text": "dobra"}, {"text": 5}, "tekst", {"at": 1}, {"text": "  "}, '
+                    '{"at": 1e300, "text": "też dobra"}]')
+        self.assertEqual(m.notes(), [{'at': None, 'text': 'dobra'}, {'at': None, 'text': 'też dobra'}])
+        self.assertEqual(m.learn(['nowa'], forget=[1], at=NOON), (['nowa'], ['dobra']))
+        self.assertEqual([n['text'] for n in m.notes()], ['też dobra', 'nowa'])
 
 
 class TestQuestion(Tmp):
@@ -141,9 +188,9 @@ class TestQuestion(Tmp):
                           recent=[{'at': NOON - 86400, 'you': 'hej', 'she': 'Hej.'}, {'you': 'bez czasu', 'she': 'Jest.'}])
         order = [msg.index(s) for s in ('[Co wiesz w tej chwili]\nTeraz: piątek.',
                                         '[Twoja pamięć: to masz pamiętać]\n1. Lubi konkret.\n2. Pije yerbę.',
-                                        '(wczoraj 12:00)\nWłaściciel: hej\nTy: Hej.', '(dziś 12:00)\nWłaściciel: bez czasu',
+                                        '(wczoraj 12:00)\nWłaściciel: hej\nTy: Hej.\n\nWłaściciel: bez czasu\nTy: Jest.',
                                         '[Właściciel mówi teraz]\nco dalej?')]
-        self.assertEqual(order, sorted(order))
+        self.assertEqual(order, sorted(order))  # and no time is made up for the exchange that lost its own
         self.assertEqual(talk.prompt('samo zdanie', NOON), '[Właściciel mówi teraz]\nsamo zdanie\n')
 
     def test_the_system_prompt_is_the_persona_then_the_rules(self):
@@ -194,6 +241,22 @@ class TestQuestion(Tmp):
         long = talk.parse(reply('ż' * 5000))['text']
         self.assertEqual((len(long), long[-1]), (talk.TEXT_MAX, '…'))
 
+    def test_parse_takes_a_text_for_no_list_and_drops_only_a_few_at_a_time(self):
+        # without structured_output nothing held the model to the schema
+        loose = talk.parse(json.dumps({'result': json.dumps({'text': 'Ok.', 'mood': 'happy', 'remember': 'Lubi konkret.',
+                                                             'forget': 3})}))
+        self.assertEqual((loose['text'], loose['remember'], loose['forget']), ('Ok.', [], []))
+        many = talk.parse(reply('Ok.', remember={'a': 1}, forget=list(range(1, 40))))
+        self.assertEqual((many['remember'], many['forget']), ([], [1, 2, 3, 4, 5]))
+        self.assertEqual(talk.FORGET_MAX, 5)
+
+    def test_parse_takes_a_run_that_did_not_end_well_for_no_answer(self):
+        cut = talk.parse(json.dumps({'subtype': 'error_max_turns', 'result': '',
+                                     'structured_output': {'text': 'Pół odpowiedzi', 'mood': 'happy', 'forget': [1]}}))
+        self.assertEqual((cut['text'], cut['forget'], cut['error']), (None, [], 'error_max_turns'))
+        whole = talk.parse(json.dumps({'subtype': 'success', 'structured_output': {'text': 'Cała.', 'mood': 'happy'}}))
+        self.assertEqual((whole['text'], whole['error']), ('Cała.', None))
+
     def test_parse_tells_an_answer_from_a_complaint(self):
         err = talk.parse(json.dumps({'is_error': True, 'result': 'Claude usage limit reached'}))
         self.assertEqual((err['text'], err['error']), (None, 'Claude usage limit reached'))
@@ -225,7 +288,10 @@ class TestQuestion(Tmp):
         bad = talk.ask('m', '/s', run=lambda c, **k: Done('', 1, 'Invalid API key · Please run /login'))
         self.assertEqual((bad['text'], bad['error']), (None, 'claude exit 1: Invalid API key · Please run /login'))
         full = Done(json.dumps({'is_error': True, 'result': 'limit'}), 1)
-        self.assertIsNone(talk.ask('m', '/s', run=lambda c, **k: full)['text'])
+        self.assertEqual(talk.ask('m', '/s', run=lambda c, **k: full)['error'], 'limit')  # the CLI's own complaint
+        # words on the stdout of a run that failed are not her answer
+        odd = talk.ask('m', '/s', run=lambda c, **k: Done(reply('Słowa mimo błędu.', remember=['x']), 1, 'boom'))
+        self.assertEqual((odd['text'], odd['remember'], odd['error']), (None, [], 'claude exit 1: boom'))
 
 
 def t3_item(tid='th1', kind='question'):
@@ -378,14 +444,65 @@ class TestTalker(Tmp):
         self.assertEqual(t.memory.log, os.path.join(self.dir, 'state', 'piwnica-dashboard', 'wise-one-talk.jsonl'))
         self.assertEqual(self.logs, ['piwnica-dashboard: wise one talk on claude-sonnet-5-6: happy, 2.4 s, remembers 1 more'])
         self.assertNotIn('co tam', ' '.join(self.logs))  # what was said stays out of the log
+        # what the answer changed in her memory: said under it and written down with it
+        self.assertEqual((r['note'], t.memory.all()[0]['kept']), ('Zapisane w pamięci: Woli krótkie odpowiedzi.',
+                                                                  ['Woli krótkie odpowiedzi.']))
 
         self.out = reply('Pamiętam.', 'proud', forget=[1])
-        t.answer('a teraz?', NOON + 60)
+        r = t.answer('a teraz?', NOON + 60)
+        self.assertEqual((r['note'], t.memory.all()[1]['forgot']), ('Usunięte z pamięci: Woli krótkie odpowiedzi.',
+                                                                    ['Woli krótkie odpowiedzi.']))
         msg = self.calls[1][1]['input']
         self.assertIn('[Twoja pamięć: to masz pamiętać]\n1. Woli krótkie odpowiedzi.', msg)
         self.assertIn('(dziś 12:00)\nWłaściciel: co tam?\nTy: Hej, żyję.', msg)
         self.assertTrue(msg.endswith('[Właściciel mówi teraz]\na teraz?\n'))
         self.assertEqual(t.memory.notes(), [])  # she was told to forget number 1
+        self.out = reply('Nic nowego.')
+        r = t.answer('i tyle?', NOON + 120)
+        self.assertEqual((r['note'], 'kept' in t.memory.all()[2], 'forgot' in t.memory.all()[2]), (None, False, False))
+
+    def test_a_journal_somebody_broke_costs_no_answer(self):
+        t = self.talker()
+        os.makedirs(os.path.dirname(t.memory.log))
+        with open(t.memory.log, 'w', encoding='utf-8') as f:
+            f.write('{"at": "wczoraj", "you": "bez czasu", "she": "Hm."}\n{"at": 1e300, "you": "za daleko", "she": "Hm."}\n'
+                    '{"at": 5, "you": ["lista"], "she": "x"}\nnonsense\n')
+        with open(t.memory.notes_file, 'w', encoding='utf-8') as f:
+            f.write('[{"text": 7}, {"at": [], "text": "Lubi konkret."}]')
+        self.assertEqual(t.answer('hej')['text'], 'Hej, żyję.')
+        msg = self.calls[0][1]['input']
+        self.assertIn('[Twoja pamięć: to masz pamiętać]\n1. Lubi konkret.', msg)
+        self.assertIn('[Wasze ostatnie rozmowy]\nWłaściciel: bez czasu\nTy: Hm.\n\nWłaściciel: za daleko\nTy: Hm.', msg)
+        self.assertNotIn('lista', msg)
+        self.assertEqual(len(t.memory.all()), 3)
+
+    def test_a_disk_that_is_full_still_gives_her_answer_and_says_it_is_not_kept(self):
+        t = self.talker()
+        self.out = reply('Hej, żyję.', 'happy', remember=['Lubi konkret.'])
+        with mock.patch.object(t.memory, 'add', side_effect=OSError(28, 'No space left on device')):
+            r = t.answer('hej')
+        self.assertEqual((r['text'], r['error']), ('Hej, żyję.', None))
+        self.assertEqual(r['note'], 'Zapisane w pamięci: Lubi konkret.\n'
+                                    'Tej rozmowy nie udało się zapisać: [Errno 28] No space left on device.')
+        self.assertIn('cannot write her memory', self.logs[0])
+
+    def test_the_prompt_of_a_run_that_is_gone_is_swept_and_a_run_takes_its_own_along(self):
+        gone = subprocess.Popen([sys.executable, '-c', 'pass'])
+        gone.wait()
+        d = os.path.join(self.dir, 'run', 'piwnica-dashboard')
+        os.makedirs(d)
+        names = [f'wise-one-system.{gone.pid}.txt', f'wise-one-system.{os.getppid()}.txt', 'wise-one-system.x.txt', 'other.txt']
+        for name in names:
+            open(os.path.join(d, name), 'w').close()
+        t = self.talker()
+        t.answer('hej')
+        mine = f'wise-one-system.{os.getpid()}.txt'
+        self.assertEqual(sorted(os.listdir(d)), sorted(names[1:] + [mine]))  # only the one whose run is gone
+        t.close()
+        self.assertEqual(sorted(os.listdir(d)), sorted(names[1:]))
+        t.close()  # twice is fine
+        t.answer('hej')  # and she can still answer: the prompt is written again
+        self.assertIn(mine, os.listdir(d))
 
     def test_the_persona_file_is_her_system_prompt_and_a_change_is_picked_up(self):
         p = os.path.join(self.dir, 'persona.md')
@@ -578,6 +695,25 @@ class TestCli(Tmp):
         code, _out, err, _said = self.run_cli('--here')
         self.assertEqual(code, 2)
         self.assertIn('needs the words', err)
+
+    def test_here_answers_in_this_terminal_with_the_dashboard_off(self):
+        config = f'[wise_one]\ncontext = false\nt3_home = "{self.dir}/t3"\n'  # not enabled, nothing running
+        asked = []
+
+        def run(cmd, **kw):
+            asked.append(kw['input'])
+            return Done(reply('Żyję.', 'happy', remember=['Lubi konkret.']))
+
+        with mock.patch.object(talk.subprocess, 'run', run):
+            code, out, _err, _said = self.run_cli('--here', 'co', 'tam?', config=config)
+        self.assertEqual((code, out), (0, '[happy] Żyję.\nZapisane w pamięci: Lubi konkret.\n'))
+        self.assertTrue(asked[0].endswith('[Właściciel mówi teraz]\nco tam?\n'))
+        self.assertEqual(os.listdir(os.path.join(self.dir, 'run', 'piwnica-dashboard')), [])  # her prompt went with the run
+        with mock.patch.object(talk.subprocess, 'run', lambda cmd, **kw: Done('', 1, 'Invalid API key')):
+            code, out, err, _said = self.run_cli('--here', 'hej', config=config)
+        self.assertEqual((code, out), (1, ''))
+        self.assertIn('no answer: claude exit 1: Invalid API key', err)
+        self.assertEqual(os.listdir(os.path.join(self.dir, 'run', 'piwnica-dashboard')), [])
 
 
 if __name__ == '__main__':

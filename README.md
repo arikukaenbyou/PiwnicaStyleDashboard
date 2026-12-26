@@ -295,7 +295,9 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
 - **What she keeps:** every exchange (`wise-one-talk.jsonl`) and what you tell her to remember for good
   (`wise-one-memory.json`), in `~/.local/state/piwnica-dashboard/`, readable by you alone. The last `talk_history`
   exchanges and everything remembered are part of each question, so a restart forgets nothing. Tell her to forget a
-  thing, or drop it with `talk --forget N`.
+  thing, or drop it with `talk --forget N`. When an answer makes her keep or drop something, a line under it says
+  what (*Zapisane w pamięci: …*, *Usunięte z pamięci: …*) and the journal keeps it with the exchange: nothing she
+  remembers changes out of your sight, and one answer drops five things at most.
 - **What she can do:** talk. The call has no MCP servers, no settings and no tools. `talk_tools = ["WebSearch",
   "WebFetch"]` lets her look things up on the web (such an answer takes about ten seconds); nothing else is
   accepted there. With them on, the text of a page she reads is in the same call as what she knows (the titles
@@ -412,7 +414,9 @@ kliknięcia i omija postać na tapecie (maska holdout).
   odpowiada w kilka sekund jej głosem, z miną i gestem do nastroju. Wie to, co dashboard: godzinę, nazwę programu
   na wierzchu, wątki T3, terminy i zadania z Vikunji, limity Claude i panele. Personę bierze z pliku
   `persona_file` (żadnej nie ma w repo). Rozmowy i to, co każesz jej zapamiętać, trzyma w
-  `~/.local/state/piwnica-dashboard/` (pliki tylko dla właściciela), więc pamięta po restarcie.
+  `~/.local/state/piwnica-dashboard/` (pliki tylko dla właściciela), więc pamięta po restarcie. Gdy odpowiedź
+  coś w tej pamięci zapisuje albo usuwa, pod odpowiedzią stoi „Zapisane w pamięci: …” albo „Usunięte z pamięci:
+  …”.
   `talk_tools = ["WebSearch", "WebFetch"]` pozwala jej zajrzeć do sieci (treść strony trafia wtedy do tego samego
   wywołania co tytuły Twoich zadań i wątków, więc przy wrażliwych danych zostaw to wyłączone). Przy prawie
   zużytym limicie tygodnia odpowiada lżejszy model. `talk --here <słowa>` odpowiada w terminalu, `talk --memory`

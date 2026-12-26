@@ -17,8 +17,14 @@
     text-transform: uppercase; margin-bottom: 6px; }
   /* eight lines at most, a longer text scrolls: the bubble stays over her head, off her face */
   #bubble .text { white-space: pre-wrap; word-break: break-word; max-height: 164px; overflow-y: auto; }
-  #bubble .text::-webkit-scrollbar { width: 6px; }
-  #bubble .text::-webkit-scrollbar-thumb { background: #1a4d1a; border-radius: 3px; }
+  /* what her answer changed in her memory (talk.memo): under her words and always in sight, in a quieter
+     colour; her words give it room, so the bubble still ends over her head */
+  #bubble .note { white-space: pre-wrap; word-break: break-word; max-height: 54px; overflow-y: auto; margin-top: 8px;
+    padding-top: 6px; border-top: 1px solid #1a4d1a; color: #6fae7f; font-size: 13px; }
+  #bubble .note:empty { display: none; }
+  #bubble.noted .text { max-height: 103px; }
+  #bubble .text::-webkit-scrollbar, #bubble .note::-webkit-scrollbar { width: 6px; }
+  #bubble .text::-webkit-scrollbar-thumb, #bubble .note::-webkit-scrollbar-thumb { background: #1a4d1a; border-radius: 3px; }
   #bubble .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   #bubble .choices:empty { display: none; }
   /* a conversation: the head is what the owner said, the text her answer ("…" while she thinks) */
@@ -34,7 +40,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="bubble"><div class="head"></div><div class="text"></div><div class="choices"></div></div>
+<div id="bubble"><div class="head"></div><div class="text"></div><div class="note"></div><div class="choices"></div></div>
 <script>
 // Live2D character for mascot.py. Cubism Core (closed licence) and pixi + pixi-live2d-display come
 // from the user's disk, never from this repo; mascot.py fills in MASCOT before loading the page.
@@ -57,10 +63,12 @@ window.bubble = (() => {
   let cur = null;
   el.addEventListener('animationend', () => report());  // the pop-in scales it: measure it again at full size
   // a long answer scrolls with the wheel; done by hand: this window gets the wheel but WebKit does not scroll with it
-  el.querySelector('.text').addEventListener('wheel', (e) => {
-    e.currentTarget.scrollTop += Math.sign(e.deltaY) * 60;
-    e.preventDefault();
-  }, { passive: false });
+  for (const part of el.querySelectorAll('.text, .note')) {
+    part.addEventListener('wheel', (e) => {
+      e.currentTarget.scrollTop += Math.sign(e.deltaY) * 60;
+      e.preventDefault();
+    }, { passive: false });
+  }
   const report = () => {
     if (!cur) return say('bubble:0,0,0,0');
     const r = el.getBoundingClientRect();
@@ -74,8 +82,11 @@ window.bubble = (() => {
       el.dataset.kind = q.kind || '';
       el.classList.toggle('wait', !!q.wait);
       el.querySelector('.head').textContent = q.head || '';
-      el.querySelector('.text').textContent = q.text || '';
-      el.querySelector('.text').scrollTop = 0;
+      el.classList.toggle('noted', !!q.note);
+      for (const [part, text] of [['.text', q.text], ['.note', q.note]]) {
+        el.querySelector(part).textContent = text || '';
+        el.querySelector(part).scrollTop = 0;
+      }
       const box = el.querySelector('.choices');
       box.replaceChildren(...(q.choices || []).map(([id, label]) => {
         const b = document.createElement('button');

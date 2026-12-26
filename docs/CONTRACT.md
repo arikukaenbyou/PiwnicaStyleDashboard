@@ -30,7 +30,7 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `GET /api/oauth/usage` | Anthropic (nieudokumentowane) | token OAuth Claude Code z `[claude] credentials`, tylko odczyt | 10 s | `[claude] interval`, 60 s; po HTTP 429 do 900 s |
 
 Adres ariku.pl to `[afterlife] base_url`, Vikunji `[wise_one] vikunja_url` (puste = wyłączone), Forgejo
-`[builds] forgejo_url`, łącza pamięci `[wise_one] link_url` (puste = wyłączone). Odpowiedź z kodem 400 lub wyższym to błąd `HTTP <kod> <message|error>`. Inwentarz, status
+`[builds] forgejo_url`, łącza pamięci `[wise_one] link_url` (puste = wyłączone). Odpowiedź z kodem spoza 2xx to błąd `HTTP <kod> <message|error>`; przekierowań klient nie śledzi (token zostaje przy adresie, dla którego był). Inwentarz, status
 updatera i limity AI po nieudanym odświeżeniu zostawiają ostatni dobry wynik; reszta jak w swojej sekcji.
 „Wiek” danych liczy się od ostatniego udanego pobrania. Przy trwającej awarii rośnie, a obok widać komunikat błędu.
 
@@ -216,7 +216,7 @@ Tylko przez https (zwykłe http wyłącznie do tego samego komputera).
 | `recent[]` | `{at, you, she, source}`, od najstarszej | wymiany spoza pulpitu między ostatnimi rozmowami: 10 ostatnich | bez nich; wpis bez `you` albo `she` pomijany |
 | `recent[].source` | `discord`, `desktop`, … | dopisek miejsca („na Discordzie”); `desktop` to wymiana wysłana z pulpitu, pomijana, bo jest w lokalnym dzienniku | „poza pulpitem” |
 
-`POST`, wysyłane pola (odpowiedź: dowolna z kodem poniżej 400):
+`POST`, wysyłane pola (odpowiedź: dowolna treść z kodem 2xx, klient jej nie czyta):
 
 | Pole | Typ | Znaczenie |
 |---|---|---|
@@ -225,7 +225,13 @@ Tylko przez https (zwykłe http wyłącznie do tego samego komputera).
 
 Wymiany sprzed włączenia łącza nie są wysyłane. Gdy serwer nie odpowiada, rozmowa działa dalej na lokalnej
 pamięci i na ostatniej odpowiedzi serwera (plik `wise-one-link.json`, tylko dla właściciela), a niewysłane
-wymiany idą przy kolejnej odpowiedzi. Po błędzie sieci albo serwera przerwa trwa 300 s, po odmowie (kod 4xx) 1 h.
+wymiany idą przy kolejnej odpowiedzi. Po błędzie sieci albo serwera przerwa trwa 300 s, po odmowie (kod 3xx
+albo 4xx poza 408 i 429) 1 h.
+
+Granice po stronie klienta: odpowiedź jest czytana do 1 MiB i nie dłużej niż dwa razy `[wise_one] link_timeout`
+(domyślnie 4 s); dłuższa albo wolniejsza to błąd jak każdy inny. Czas, który nie jest datą albo wypada poza
+lata 1970-2099, jest pomijany (wpis zostaje bez daty). Dashboard i `piwnica-dashboard talk --here` wysyłają po
+kolei, nigdy dwa zapytania naraz, więc starsza lista `notes` nie przyjdzie po nowszej.
 
 <!-- przyklad: memory -->
 ```json

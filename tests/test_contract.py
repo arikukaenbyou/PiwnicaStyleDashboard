@@ -157,7 +157,7 @@ class TestExamples(unittest.TestCase):
         self.assertEqual(v['summaries'], [{'at': afterlife.iso('2026-01-04T20:00:00Z'), 'text': 'Rozmowa o planie na tydzień.'}])
         # what the desktop sent itself is not read back
         self.assertEqual(v['recent'], [{'at': afterlife.iso('2026-01-05T10:00:00Z'), 'you': 'Przykładowe pytanie',
-                                        'she': 'Przykładowa odpowiedź', 'where': 'na Discordzie'}])
+                                        'she': 'Przykładowa odpowiedź', 'source': 'discord', 'where': 'na Discordzie'}])
 
     def test_memory_post(self):
         turns = [{'at': afterlife.iso('2026-01-05T11:00:00Z'), 'you': 'Pytanie z pulpitu', 'she': 'Odpowiedź z pulpitu',
