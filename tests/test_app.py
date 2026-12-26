@@ -67,6 +67,7 @@ class TestWiseOneDriver(unittest.TestCase):
         d.moods, d.reacted, d.away, d.ask_in_games, d.config_path = {}, None, False, False, '/etc/c.toml'
         d.t3, d.vik = SimpleNamespace(sample=lambda: {}), None
         d.limits, d.playing, d.game = lambda: None, lambda: False, lambda: False
+        d.voice, d.voice_on, d.said_aloud, d.in_game = None, False, None, False
         d.spawn = lambda cmd, trouble: self.spawned.append(cmd)
 
     def test_what_was_said_shows_at_once_and_her_answer_comes_with_its_mood(self):
@@ -110,6 +111,43 @@ class TestWiseOneDriver(unittest.TestCase):
             with mock.patch.object(app, 'Gio', gio):
                 d.on_answer('t3:t#1', 'open')
             self.assertEqual(self.spawned.pop(), ['xdg-open', link])
+
+    def test_an_answer_is_read_aloud_once_and_a_click_stops_it(self):
+        d, calls = self.d, []
+        d.voice = SimpleNamespace(**{k: (lambda *a, k=k: calls.append((k, *a))) for k in ('wake', 'say', 'hush', 'release', 'close')},
+                                  error=None)
+        talk.request_wake()  # the box has opened
+        d.hear()
+        d.hear()
+        self.assertEqual(calls, [('wake',)])
+        calls.clear()
+        talk.request_say('co tam?')
+        d.hear()
+        self.assertEqual(calls, [('wake',)])
+        self.jobs.pop()()
+        d.tick()
+        d.tick()
+        self.assertEqual(calls[1:], [('say', 'Hej.')])
+        d.on_answer(self.wise.step()['id'], 'ok')
+        self.assertEqual(calls[2:], [('hush',)])
+        d.playing = lambda: True
+        d.tick()
+        d.tick()
+        self.assertEqual(calls[3:], [('release',)])  # the graphics card back, once a game
+        d.voice.error = 'no pw-play or paplay'
+        self.assertEqual(d.status()['error'], 'voice: no pw-play or paplay')
+
+    def test_the_voice_switch_works_without_a_restart_and_never_over_a_game(self):
+        d = self.d
+        d.config_path = os.path.join(self.dir, 'c.toml')
+        for text, on in (('[wise_one]\nvoice = true\n', True), ('[wise_one]\nvoice = false\n', False), ('', False)):
+            with open(d.config_path, 'w') as f:
+                f.write(text)
+            self.assertEqual(d.may_speak(), on)
+        with open(d.config_path, 'w') as f:
+            f.write('[wise_one]\nvoice = true\n')
+        d.game = lambda: True
+        self.assertFalse(d.may_speak())
 
     def test_a_proposal_shows_and_its_click_does_it(self):
         d, m = self.d, self.d.mascot

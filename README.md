@@ -315,6 +315,13 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   of your tasks and threads), and a page written to mislead a model could try to make her fetch an address that
   carries some of it, or to propose an action you did not ask for: read what stands above *Tak*. Leave them off
   if that matters to you.
+- **Her voice (optional):** `voice = true` with `voice_url` reads her answers aloud: any speech server on this computer
+  with OpenAI's `POST /v1/audio/speech` (streamed PCM, or a WAV), over http or on a Unix socket. It gets the words of
+  her answers, so keep it local. With `voice_command` the dashboard starts the server when you write to her and stops
+  it after `voice_idle_min` minutes without a word, so the graphics card is free in between. An answer is read
+  sentence by sentence, each while the rest of it is being made; a click on the bubble or your next sentence stops her. She is silent in `quiet_hours`, during
+  a game and over anything fullscreen, and `voice = false` silences her at once, without a restart. No voice and no
+  model come with the dashboard.
 - **One memory with a server (optional):** `link_url` names a server that keeps her memory too, so the desktop and
   wherever else she talks to you share it; `link_token_file` holds your device token for it. Before an answer she
   asks it for what it knows about the two of you (lessons, summaries of earlier conversations, the last exchanges
@@ -444,6 +451,11 @@ kliknięcia i omija postać na tapecie (maska holdout).
   Przypomnienie przetrwa restart, pokazuje się także w ciszy nocnej i czeka na kliknięcie; odwołuje je
   `wise-one --cancel <id>`. Zadanie bez pasującego projektu trafia do `task_project`, a token musi mieć prawo
   tworzenia zadań. `talk_actions = []` zostawia samą rozmowę.
+- **Głos (`voice`, `voice_url`, `voice_command`):** czyta jej odpowiedzi na głos przez serwer mowy na tym komputerze
+  (`POST /v1/audio/speech`, strumień PCM albo WAV; http albo gniazdo `unix:/ścieżka`). Dashboard sam go odpala, gdy do niej piszesz,
+  i zatrzymuje po `voice_idle_min` minutach ciszy oraz przy starcie gry. Klik w dymek albo następne zdanie przerywa
+  czytanie. Milczy w `quiet_hours`, w grze i przy pełnym ekranie; `voice = false` ucisza ją od razu, bez restartu.
+  Głosu ani modelu nie ma w repo.
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.
   Miejsce, które dotyka postaci, wychodzi poza ekran albo nachodzi na inny panel, jest pomijane.
 - **Licencja:** MIT tylko dla kodu. Postać **Wise One** (imię, wizerunek, grafiki, model Live2D) jest chroniona,

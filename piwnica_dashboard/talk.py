@@ -30,6 +30,7 @@ import time
 from . import actions, context
 from .collect.afterlife import iso
 from .private import append, held as _held, state_dir as _state, write as _write
+from .triage import program
 from .when import fmt_when
 from .wise_one import in_thread, limit_pct, named
 
@@ -142,11 +143,27 @@ def _at(value):
 
 # -- from the owner to the running dashboard ---------------------------------------------------------
 
+WAKE = 'wake'
+
+
 def request_say(text, path=None, now=None):
     """`piwnica-dashboard talk`: hands a sentence to the running dashboard. Several wait in line."""
     d = path or say_dir()
     doc = {'text': str(text), 'at': time.time() if now is None else now}
     _write(os.path.join(d, f'{time.time_ns():020d}-{os.getpid()}.json'), json.dumps(doc, ensure_ascii=False))
+
+
+def request_wake(path=None):
+    """The box to write in has opened: her voice may start loading. An empty file, hear() in app.py takes it."""
+    _write(os.path.join(path or say_dir(), WAKE), '')
+
+
+def take_wake(path=None):
+    try:
+        os.remove(os.path.join(path or say_dir(), WAKE))
+        return True
+    except OSError:
+        return False
 
 
 def take_said(path=None, now=None, max_age=600):
@@ -610,7 +627,7 @@ class Talker:
             path = self.system_file(tools, shared.get('persona') or '', kinds)
             msg = prompt(said, now, self.facts(now), self.memory.notes(), recent, shared.get('lessons') or (),
                          shared.get('summaries') or ())
-            r = ask(msg, path, claude=self.sec.get('claude', 'claude'), model=model,
+            r = ask(msg, path, claude=program(self.sec.get('claude', 'claude')) or 'claude', model=model,
                     effort=self.sec.get('talk_effort', 'low'), tools=tools,
                     timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=os.path.dirname(path),
                     kinds=kinds)

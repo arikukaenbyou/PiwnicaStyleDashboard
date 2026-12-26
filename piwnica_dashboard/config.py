@@ -51,6 +51,8 @@ DEFAULTS = {
                  'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
                  'talk_daily': 200, 'talk_actions': ['remind', 'task', 'thread'], 'task_project': 'Inbox', 'moods': {},
+                 'voice': False, 'voice_url': '', 'voice_command': [], 'voice_model': 'tts', 'voice_name': '',
+                 'voice_volume': 0.8, 'voice_rate': 24000, 'voice_idle_min': 10,
                  'link_url': '', 'link_token_file': '~/.config/piwnica-dashboard/luneta.token', 'link_timeout': 4},
 }
 
@@ -354,6 +356,22 @@ talk_daily = 200
 talk_actions = ["remind", "task", "thread"]
 # The Vikunja project for a new task that fits none of the others.
 task_project = "Inbox"
+# Her answers read aloud by a speech server: one with OpenAI's POST /v1/audio/speech (streamed PCM or a WAV), at
+# "http://127.0.0.1:8080" or on a Unix socket, "unix:/path/to/socket". It gets the words of her answers, so keep it
+# on this computer. voice = false silences her at once, without a restart; she is also silent in quiet_hours and
+# while a game or anything fullscreen is on.
+voice = false
+voice_url = ""
+# The command that starts the server, [] = it runs by itself. Started when you write to her, stopped after
+# voice_idle_min minutes without a word and when a game starts, so the graphics card is free in between.
+voice_command = []
+voice_idle_min = 10
+# "model" and "voice" in the request ("" = the server's own voice), and how loud, 0..1 (paplay or pacat).
+voice_model = "tts"
+voice_name = ""
+voice_volume = 0.8
+# Samples a second of the server's PCM, when its answer does not say (24000 is OpenAI's; too low sounds slow and deep).
+voice_rate = 24000
 # One memory for the desktop and for where else she talks to you: the address of a server that keeps it
 # (the one in [afterlife] base_url; the route and the fields are in docs/CONTRACT.md) and the file with your device
 # token for it. Before an answer she asks it for what it knows about the two of you (lessons, summaries, the last

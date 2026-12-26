@@ -176,7 +176,7 @@ def thread_id(stdout):
 
 def launch(task, spec, reason, t3='t3', run=subprocess.run):
     """Starts the T3 Code thread for a task or an order. {'thread': id} or {'error': why}."""
-    exe = shutil.which(t3) if not t3.startswith('/') else t3
+    exe = triage_mod.program(t3)
     if not exe:
         return {'error': 't3 not found'}
     if not task.get('path') or not os.path.isdir(task['path']):
@@ -685,7 +685,7 @@ class WiseOne:
         if a:
             self._offer(said, r['text'], a, aid, now, mood=r.get('mood'), note=note)
         else:
-            self._talk_q(said, r['text'], [('reply', 'Odpowiedz'), ('ok', 'OK')], now, mood=r.get('mood'),
+            self._talk_q(said, r['text'], [('reply', 'Odpowiedz'), ('ok', 'OK')], now, mood=r.get('mood'), aloud=self.talk_seq,
                          **({'note': note} if note else {}))
 
     def _offer(self, said, text, a, aid, now, mood=None, note=None):
@@ -697,7 +697,7 @@ class WiseOne:
             label, pct = self.models[a['model']]['label'], limit_pct(self.limits, a['model'])
             if pct is not None and pct >= float(self.sec.get('limit_gate', 90)):
                 warn = f'Uwaga: limit tygodnia jest zużyty w {pct:.0f}%.'
-        self._talk_q(said, text, choices + [('reply', 'Odpowiedz')], now, action=a, aid=aid, said=said,
+        self._talk_q(said, text, choices + [('reply', 'Odpowiedz')], now, action=a, aid=aid, said=said, aloud=self.talk_seq,
                      plan=actions.details(a, now, label, warn), **{k: v for k, v in (('mood', mood), ('note', note)) if v})
 
     def _decide(self, q, choice, now):

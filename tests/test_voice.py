@@ -1,0 +1,290 @@
+import http.server
+import io
+import os
+import socketserver
+import tempfile
+import threading
+import unittest
+import wave
+
+from piwnica_dashboard import voice
+
+SECOND = b'\1\0' * 1000  # at 1000 samples a second
+
+
+class Pipe:
+    def __init__(self):
+        self.got, self.broken = b'', False
+
+    def write(self, data):
+        if self.broken:
+            raise BrokenPipeError
+        self.got += data
+
+    def flush(self):
+        pass
+
+    close = flush
+
+
+class Proc:
+    def __init__(self, cmd):
+        self.cmd, self.returncode, self.ended, self.stdin = cmd, None, 0, Pipe()
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.returncode, self.ended = -15, self.ended + 1
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+class TestWords(unittest.TestCase):
+    def test_what_cannot_be_read_aloud_is_left_out(self):
+        self.assertEqual(voice.speakable('**Zadanie** #1382 w „companion_app” 😈 robi `Opus 5.6`'),
+                         'Zadanie numer 1382 w companion app  robi Opus 5 6')
+        self.assertEqual(voice.speakable('Patrz [tutaj](https://a.example/x) albo https://b.example/y'), 'Patrz tutaj albo link')
+        self.assertEqual(voice.speakable('Jasne — o 18:30, 57%.'), 'Jasne, o 18:30, 57%.')
+        self.assertEqual(voice.speakable('26.12.2026'), '26.12.2026')
+
+    def test_sentences(self):
+        self.assertEqual(voice.sentences('Hej. Wątek skończył pracę! Zerkniesz?\n- pierwsze\n\n…'),
+                         ['Hej. Wątek skończył pracę!', 'Zerkniesz? pierwsze.'])
+        self.assertEqual(voice.sentences('😈'), [])
+        self.assertEqual(voice.sentences(None), [])
+
+
+class TestVoice(unittest.TestCase):
+    def setUp(self):
+        self.t, self.up, self.asked, self.procs, self.logged, self.on = 1000.0, True, [], [], [], True
+        self.seconds, self.broken = 3, None
+
+    def voice(self, **sec):
+        def speech(url, body, rate=0):
+            self.asked.append(body['input'])
+            if self.broken:
+                raise self.broken
+            yield 1000
+            for _ in range(self.seconds):
+                yield SECOND
+
+        def popen(cmd, **kw):
+            self.procs.append(Proc(cmd))
+            return self.procs[-1]
+
+        def sleep(s):
+            self.t += s
+        return voice.Voice(dict({'voice_url': 'http://127.0.0.1:1', 'quiet_hours': []}, **sec), on=lambda: self.on,
+                           log=self.logged.append, speech=speech, alive=lambda url: self.up, popen=popen, which=lambda n: '/usr/bin/' + n,
+                           clock=lambda: self.t, sleep=sleep)
+
+    def run_jobs(self, v):
+        while not v.jobs.empty():
+            v.make(v.jobs.get())
+
+    def test_sentence_by_sentence(self):
+        v = self.voice(voice_volume=0.5)
+        v.say('To jest pierwsze zdanie. To jest drugie zdanie.')
+        self.run_jobs(v)
+        self.assertEqual((self.asked, v.clips.qsize()), (['To jest pierwsze zdanie.', 'To jest drugie zdanie.'], 2))
+        v.play(v.clips.get())
+        p = self.procs[0]
+        self.assertEqual((p.cmd[0], '--rate=1000' in p.cmd, '--volume=32768' in p.cmd), ('/usr/bin/paplay', True, True))
+        self.assertEqual((p.stdin.got, v.playing), (SECOND * 3, None))
+
+    def test_a_sentence_starts_before_all_of_it_is_there(self):
+        v, seen = self.voice(), []
+
+        def speech(url, body, rate=0):
+            yield 1000
+            for _ in range(5):
+                seen.append(v.clips.qsize())
+                yield SECOND
+        v.speech = speech
+        v.say('x' * 80 + '.')  # about 7 s of speech: it starts with 2.4 s of it there
+        self.run_jobs(v)
+        self.assertEqual((seen, v.clips.qsize()), ([0, 0, 0, 1, 1], 1))
+
+    def test_a_slower_server_gets_a_longer_lead(self):
+        v = self.voice()
+
+        def speech(url, body, rate=0):
+            yield 1000
+            for _ in range(4):
+                self.t += 2  # two seconds of work for a second of speech
+                seen.append(v.clips.qsize())
+                yield SECOND * 1
+        v.speech, seen = speech, []
+        v.say('x' * 43 + '.')  # about 4 s
+        self.run_jobs(v)
+        self.assertEqual((v.pace, seen), (2.0, [0, 0, 1, 1]))
+        seen.clear()
+        v.clips.get()
+        v.say('x' * 43 + '.')
+        self.run_jobs(v)
+        self.assertEqual(seen, [0, 0, 0, 1])
+
+    def test_hush_stops_what_plays_and_drops_the_rest(self):
+        v = self.voice()
+        v.say('To jest pierwsze zdanie. To jest drugie zdanie.')
+        v.make(v.jobs.get())
+        v.playing = playing = Proc(['paplay'])
+        v.hush()
+        self.assertEqual(playing.ended, 1)
+        self.run_jobs(v)
+        self.assertEqual(self.asked, ['To jest pierwsze zdanie.'])
+        v.play(v.clips.get())
+        self.assertEqual(self.procs, [])
+
+    def test_switched_off_or_in_quiet_hours_nothing_is_asked(self):
+        v = self.voice()
+        self.on = False
+        v.wake()
+        v.say('Halo, halo, słychać mnie?')
+        self.assertTrue(v.jobs.empty())
+        self.on = True
+        v.say('Halo, halo, słychać mnie?')
+        self.on = False  # a game has started in between
+        self.run_jobs(v)
+        self.assertEqual(self.asked, [])
+        self.on = True
+        v = self.voice(quiet_hours=[0, 24])
+        v.allowed() or v.say('Halo, halo, słychać mnie?')
+        self.assertTrue(v.jobs.empty())
+
+    def test_the_server_starts_when_the_owner_writes_and_stops_when_idle_or_in_a_game(self):
+        self.up = False
+        v = self.voice(voice_command=['~/glos.sh'], voice_idle_min=10)
+        start = v.popen
+        v.popen = lambda cmd, **kw: (setattr(self, 'up', True), start(cmd, **kw))[1]
+        v.wake()
+        self.run_jobs(v)
+        self.assertEqual([p.cmd for p in self.procs], [[os.path.expanduser('~/glos.sh')]])
+        self.assertEqual((len(self.asked), v.clips.qsize()), (1, 0))  # warmed up, not heard
+        v.wake()
+        self.run_jobs(v)
+        self.assertEqual(len(self.asked), 1)  # warm already
+        self.t += 9 * 60
+        v.make(None)
+        self.assertEqual(self.procs[0].ended, 0)
+        self.t += 2 * 60
+        v.make(None)
+        self.assertEqual((self.procs[0].ended, v.server), (1, None))
+        self.up = False
+        v.wake()
+        self.run_jobs(v)
+        v.release()
+        self.run_jobs(v)
+        self.assertEqual((len(self.procs), self.procs[1].ended), (2, 1))
+
+    def test_trouble_is_said_once_and_goes_with_the_next_success(self):
+        self.up = False
+        v = self.voice()
+        for _ in range(2):
+            v.say('Halo, halo, słychać mnie?')
+            self.run_jobs(v)
+        self.assertEqual(len(self.logged), 1)
+        self.assertIn('no speech server', v.error)
+        self.up, self.broken = True, ValueError('the speech server answered 500')
+        v.say('Halo, halo, słychać mnie?')
+        with self.assertRaises(ValueError):  # _make_all() writes it down
+            self.run_jobs(v)
+        self.assertTrue(v.clips.empty())
+        self.broken = None
+        v.say('Halo, halo, słychać mnie?')
+        self.run_jobs(v)
+        self.assertIsNone(v.error)
+
+    def test_a_server_that_dies_or_never_answers(self):
+        self.up = False
+        v = self.voice(voice_command=['x'])
+        v.say('Halo, halo, słychać mnie?')
+        self.run_jobs(v)
+        self.assertIn('did not answer', v.error)
+        self.assertEqual((self.procs[0].ended, v.server), (1, None))
+        start = v.popen
+        v.popen = lambda cmd, **kw: (start(cmd, **kw), setattr(self.procs[-1], 'returncode', 1), self.procs[-1])[2]
+        v.say('Halo, halo, słychać mnie?')
+        self.run_jobs(v)
+        self.assertIn('ended before', v.error)
+
+    def test_off_without_an_address(self):
+        self.assertIsNone(voice.Voice.from_config({'voice': True, 'voice_url': ''}, lambda: True))
+
+    def test_a_player_that_ends_by_itself_is_trouble_a_hushed_one_is_not(self):
+        v = self.voice()
+        start = v.popen
+
+        def popen(cmd, **kw):
+            p = start(cmd, **kw)
+            p.stdin.broken, p.returncode = True, 1
+            return p
+        v.popen = popen
+        v.say('Halo, halo, słychać mnie?')
+        self.run_jobs(v)
+        v.play(v.clips.get())
+        self.assertIn('player ended', v.error)
+
+    def test_player(self):
+        self.assertIn('--volume=65536', voice.player(24000, 2, lambda n: n if n == 'pacat' else None))
+        self.assertIsNone(voice.player(24000, 1, lambda n: None))
+
+
+class TestServer(unittest.TestCase):
+    """A real server on a Unix socket, answering with PCM, a WAV or an error."""
+
+    def ask(self, data, headers=(), code=200, **kw):
+        got = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                got.append((self.path, self.rfile.read(int(self.headers['Content-Length']))))
+                self.send_response(code)
+                for h in headers:
+                    self.send_header(*h)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                got.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+            def address_string(self):
+                return ''
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 's')
+            self.assertFalse(voice.alive(f'unix:{path}'))
+            with socketserver.UnixStreamServer(path, Handler) as srv:
+                threading.Thread(target=lambda: (srv.handle_request(), srv.handle_request()), daemon=True).start()
+                self.assertTrue(voice.alive(f'unix:{path}'))
+                out = list(voice.speech(f'unix:{path}', {'input': 'hej'}, timeout=5, **kw))
+        self.assertEqual(got, ['/health', ('/v1/audio/speech', b'{"input": "hej"}')])
+        return out[0], b''.join(out[1:])
+
+    def test_pcm(self):
+        self.assertEqual(self.ask(b'\1\2\3\4', [('X-Audio-Sample-Rate', '48000')]), (48000, b'\1\2\3\4'))
+        self.assertEqual(self.ask(b'\1\2'), (24000, b'\1\2'))
+        self.assertEqual(self.ask(b'\1\2', rate=48000), (48000, b'\1\2'))
+
+    def test_a_wav_loses_its_header(self):
+        out = io.BytesIO()
+        with wave.open(out, 'wb') as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(b'\5\6' * 50000)
+        self.assertEqual(self.ask(out.getvalue()), (22050, b'\5\6' * 50000))
+
+    def test_an_error(self):
+        with self.assertRaisesRegex(ValueError, 'answered 500'):
+            self.ask(b'{}', code=500)
+
+
+if __name__ == '__main__':
+    unittest.main()
