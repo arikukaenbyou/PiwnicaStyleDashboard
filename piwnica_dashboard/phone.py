@@ -29,6 +29,7 @@ TOKEN_FILE = '~/.config/piwnica-dashboard/phone.token'
 PORT = 8791
 BODY_MAX = 128 * 1024
 RULES_MAX, CONTEXT_MAX, TEXT_MAX, ACTIONS_MAX = 12000, 16000, 4000, 8
+CONNECTIONS = 8  # at once, whoever is behind them: more are closed unheard
 RETRY = 30  # s between two tries to listen on an address this computer does not have yet
 MODELS = ('claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5', 'claude-fable-5-2')
 WHERE = 'w telefonie'
@@ -245,8 +246,24 @@ class Server(ThreadingHTTPServer):
     timeout = 1  # s handle_request() waits for somebody before it looks whether to go on
 
     def __init__(self, address, phone):
-        self.phone = phone
+        self.phone, self.room = phone, threading.BoundedSemaphore(CONNECTIONS)
         super().__init__(address, Handler)
+
+    def process_request(self, request, client_address):
+        if not self.room.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:  # no thread for it
+            self.room.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.room.release()
 
     def server_bind(self):  # HTTPServer asks the DNS for its own name here, which may take long and is not needed
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

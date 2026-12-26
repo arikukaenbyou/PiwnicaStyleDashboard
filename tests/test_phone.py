@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import socket
 import stat
 import threading
 import time
@@ -179,6 +180,32 @@ class TestServer(Served):
         with self.phone.one:
             self.assertEqual(self.http('/wise-one/talk', {'said': 'hej'})[0], 429)
         self.assertEqual(self.http('/wise-one/talk', {'said': 'hej'})[0], 200)
+
+    def test_idle_connections_do_not_pile_up(self):
+        def dial():
+            s = socket.create_connection(('127.0.0.1', self.server.server_port), timeout=5)
+            self.addCleanup(s.close)
+            return s
+        idle = [dial() for _ in range(phone.CONNECTIONS)]  # nobody says a word: each holds one thread
+        self.assertEqual(dial().recv(1), b'')  # one too many is closed at once
+        for s in idle:
+            s.close()
+        for _ in range(200):  # and there is room again when they go
+            if self.server.room._value == phone.CONNECTIONS:
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.http('/wise-one/status')[0], 200)
+
+    def test_two_answers_at_once_forget_what_each_of_them_meant(self):
+        self.talker.memory.learn(['pierwsza', 'druga'], at=NOON)
+        run = self.talker.run
+
+        def slow(cmd, **kw):  # the desktop drops the first one while the phone's answer is being made
+            self.talker.memory.learn(forget=[1])
+            return run(cmd, **kw)
+        self.talker.run, self.out = slow, Done(reply('Dobrze.', forget=[1]))
+        self.assertIsNone(self.http('/wise-one/talk', {'said': 'zapomnij pierwszą'})[1]['note'])
+        self.assertEqual([n['text'] for n in self.talker.memory.notes()], ['druga'])
 
     def test_nothing_said_is_in_the_log(self):
         self.http('/wise-one/talk', {'said': 'tajne pytanie', 'context': 'tajny ekran'})

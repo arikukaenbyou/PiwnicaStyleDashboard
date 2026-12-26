@@ -254,12 +254,15 @@ class Memory:
         return [dict(n, at=_at(n.get('at'))) for n in doc if isinstance(n, dict) and isinstance(n.get('text'), str)
                 and n['text'].strip()]
 
-    def learn(self, remember=(), forget=(), at=0.0):
+    def learn(self, remember=(), forget=(), at=0.0, seen=None):
         """Keeps the new things and drops the numbered ones (1 = the oldest, as prompt() lists them):
-        (the texts added, the texts dropped)."""
+        (the texts added, the texts dropped). `seen`: the notes the numbers were given for; an answer to the
+        phone may have changed them since the desktop's question was asked, and the other way round."""
         with self.lock, _held(self.notes_file):
             notes = self.notes()
-            drop = {i for i in forget if isinstance(i, int) and not isinstance(i, bool) and 0 < i <= len(notes)}
+            seen = notes if seen is None else seen
+            meant = {seen[i - 1]['text'] for i in forget if isinstance(i, int) and not isinstance(i, bool) and 0 < i <= len(seen)}
+            drop = {i for i, n in enumerate(notes, 1) if n['text'] in meant}
             gone = [n['text'] for i, n in enumerate(notes, 1) if i in drop]
             notes = [n for i, n in enumerate(notes, 1) if i not in drop]
             known = {n['text'].strip().lower() for n in notes}
@@ -639,9 +642,10 @@ class Talker:
                             key=lambda e: e.get('at') or 0)[-last:]
         if place:
             recent = [dict(e, where=e.get('where') or 'na pulpicie') for e in recent]
+        notes = self.memory.notes()
         try:
             path = self.system_file(tools, shared.get('persona') or '', kinds, place and place.rules)
-            msg = prompt(said, now, self.facts(now) + (place.knows if place else []), self.memory.notes(), recent, shared.get('lessons') or (),
+            msg = prompt(said, now, self.facts(now) + (place.knows if place else []), notes, recent, shared.get('lessons') or (),
                          shared.get('summaries') or ())
             r = ask(msg, path, claude=program(self.sec.get('claude', 'claude')) or 'claude', model=model,
                     effort=self.sec.get('talk_effort', 'low'), tools=tools,
@@ -655,7 +659,7 @@ class Talker:
         if r['text']:
             added, gone = [], []
             try:
-                added, gone = self.memory.learn(r['remember'], r['forget'], now)
+                added, gone = self.memory.learn(r['remember'], r['forget'], now, seen=notes)
                 self.memory.add(said, cut(r['text'], TEXT_MAX), r['mood'], now, kept=added, forgot=gone,
                                 where=place.where if place else None)
                 unsaved = None
