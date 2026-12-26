@@ -275,6 +275,7 @@ class WiseOneDriver:
         self.wise = wise_one.WiseOne(sec, log=log)
         self.talk, self.moods, self.reacted, self.linked = None, sec.get('moods') or {}, None, False
         self.voice, self.voice_on, self.said_aloud, self.in_game = None, bool(sec.get('voice')), None, False
+        self.phone = None
         self.voice_asks, self.asked_aloud = bool(sec.get('voice_asks', True)), {}
         if sec.get('talk', True):
             from . import talk
@@ -284,6 +285,10 @@ class WiseOneDriver:
             self.wise.talker, self.linked = talker.answer, talker.link is not None
             self.wise.on_change = lambda: GLib.idle_add(self.refresh)  # from the answering thread: show it now
             self.voice = Voice.from_config(sec, self.may_speak, log=log)
+            from .phone import Phone
+            self.phone = Phone.from_config(sec, self.wise, panels, talker, log=log)
+            if self.phone:
+                self.phone.start()
             self.wise.recover()  # an action the last run was cut short in
             GLib.timeout_add(400, steady(self.hear, 'wise one talk'))
         self.t3 = T3Collector(sec.get('t3_home', '~/.t3'), interval=int(sec.get('t3_interval', 30)))
@@ -296,7 +301,7 @@ class WiseOneDriver:
         mascot.on_answer = self.on_answer
         print(f'{TITLE}: wise one on: T3 Code' + (', Vikunja' if self.vik else ' (no vikunja_url)')
               + (', talk' if self.talk else '') + (', memory link' if self.linked else '')
-              + (', voice' if self.voice else ''), flush=True)
+              + (', voice' if self.voice else '') + (', phone' if self.phone else ''), flush=True)
         GLib.timeout_add_seconds(2, steady(self.tick, 'wise one'))
 
     def hear(self):
@@ -407,6 +412,8 @@ class WiseOneDriver:
         return st
 
     def close(self):
+        if self.phone:
+            self.phone.close()
         if self.voice:
             self.voice.close()
 

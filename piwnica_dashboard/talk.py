@@ -18,6 +18,9 @@ her words and does after a click (actions.py).
 
 With [wise_one] link_url her memory is shared with a server (memory_link.py): what it knows about her and
 the owner joins the message, and the exchanges here are sent there after each answer.
+
+The owner's phone is a second place she is talked to (phone.py): the same persona, memory and facts, other
+rules for the answer.
 """
 import contextlib
 import json
@@ -74,7 +77,7 @@ SCHEMA = {
     'additionalProperties': False,
 }
 EMPTY = {'text': None, 'mood': 'neutral', 'remember': [], 'forget': [], 'action': None, 'error': None, 'ms': None, 'cost': None,
-         'note': None}  # note: what the answer changed in her memory, shown under it
+         'actions': [], 'note': None}  # note: what the answer changed in her memory, shown under it
 FORGET_MAX = 5  # remembered things one answer may drop
 NO_ANSWER = 'pusta odpowiedź'  # the reason when the CLI gave none of its own
 TIRED = 'Na dziś wystarczy rozmów: doszłyśmy do dziennego limitu (talk_daily w konfiguracji).'
@@ -223,11 +226,14 @@ class Memory:
             pass
         return out
 
-    def add(self, you, she, mood, at, kept=(), forgot=()):
+    def add(self, you, she, mood, at, kept=(), forgot=(), where=None):
         """One exchange into the journal. `kept` / `forgot`: what the answer changed in the remembered
-        things, written down with it, so a thing dropped by mistake can be read here and told to her again."""
+        things, written down with it, so a thing dropped by mistake can be read here and told to her again.
+        `where`: the place it was held ('w telefonie'), None for the desktop."""
         entry = {'at': round(at, 1), 'you': you, 'she': she, 'mood': mood}
         entry.update({k: list(v) for k, v in (('kept', kept), ('forgot', forgot)) if v})
+        if where:
+            entry['where'] = where
         line = json.dumps(entry, ensure_ascii=False) + '\n'
         with self.lock, _held(self.log):
             append(self.log, line)
@@ -410,9 +416,10 @@ def persona(path, shared=''):
     return shared.strip()[:PERSONA_MAX] if isinstance(shared, str) and shared.strip() else DEFAULT_PERSONA
 
 
-def system(persona_text, tools=(), linked=False, kinds=()):
-    """The system prompt: who she is, then how she answers here and what she may propose to do."""
-    return f'{persona_text}\n\n{RULES % actions.rule(kinds)}' + (WEB_RULE if tools else '') + (LINK_RULE if linked else '')
+def system(persona_text, tools=(), linked=False, kinds=(), rules=None):
+    """The system prompt: who she is, then how she answers here and what she may propose to do.
+    `rules` = those of another place she is talked to, instead of the desktop's."""
+    return f'{persona_text}\n\n{rules or RULES % actions.rule(kinds)}' + (WEB_RULE if tools else '') + (LINK_RULE if linked else '')
 
 
 def _held_when(e, now):
@@ -448,18 +455,22 @@ def schema(kinds=()):
     return dict(SCHEMA, properties=dict(SCHEMA['properties'], action=actions.schema(kinds))) if kinds else SCHEMA
 
 
-def command(claude, model, system_file, effort='low', tools=(), kinds=()):
+def command(claude, model, system_file, effort='low', tools=(), kinds=(), shape=None):
     """`claude -p` for one answer: no MCP servers, no settings, no session, and only the tools named (none
     by default). The message comes on stdin, the system prompt from a private file."""
     cmd = [claude, '-p', '--model', model, '--effort', effort, '--system-prompt-file', system_file,
            '--tools', ','.join(tools), '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
-           '--output-format', 'json', '--json-schema', json.dumps(schema(kinds))]
+           '--output-format', 'json', '--json-schema', json.dumps(shape or schema(kinds))]
     if tools:  # nobody is there to answer a permission prompt: the named tools are allowed, the rest denied
         cmd += ['--allowedTools', ','.join(tools), '--permission-prompts', 'none']
     return cmd
 
 
-def parse(stdout):
+def cut(text, n):
+    return text if len(text) <= n else text[:n - 1].rstrip() + '…'
+
+
+def parse(stdout, text_max=TEXT_MAX):
     """The answer in `claude -p --output-format json`: a copy of EMPTY filled in, 'text' None and the CLI's
     own complaint in 'error' when it is not an answer; None when it is not that JSON at all."""
     try:
@@ -484,22 +495,22 @@ def parse(stdout):
         why = _s(doc['subtype'], 60) if failed and doc.get('subtype') else NO_ANSWER
         out['error'] = _s(result, 160) if result else why
         return out
-    text = text.strip()
-    out['text'] = text if len(text) <= TEXT_MAX else text[:TEXT_MAX - 1].rstrip() + '…'
+    out['text'] = cut(text.strip(), text_max)
     out['mood'] = v['mood'] if isinstance(v.get('mood'), str) and v['mood'] in MOODS else 'neutral'
     # without structured_output nothing held the model to the schema: a text there is not a list of texts
     keep, drop = (v.get(k) if isinstance(v.get(k), list) else () for k in ('remember', 'forget'))
     out['remember'] = [x for x in keep if isinstance(x, str) and x.strip()][:3]
     out['forget'] = [x for x in drop if isinstance(x, int) and not isinstance(x, bool)][:FORGET_MAX]
     out['action'] = v['action'] if isinstance(v.get('action'), dict) else None  # as it came: actions.check() reads it
+    out['actions'] = [a for a in v['actions'] if isinstance(a, dict)] if isinstance(v.get('actions'), list) else []
     return out
 
 
 def ask(msg, system_file, claude='claude', model='claude-sonnet-5-6', effort='low', tools=(), timeout=90,
-        run=subprocess.run, cwd=None, kinds=()):
+        run=subprocess.run, cwd=None, kinds=(), shape=None, text_max=TEXT_MAX):
     """One `claude -p` call for the message: a copy of EMPTY filled in, 'text' None and 'error' on trouble."""
     try:
-        p = run(command(claude, model, system_file, effort, tools, kinds), input=msg, capture_output=True, text=True,
+        p = run(command(claude, model, system_file, effort, tools, kinds, shape), input=msg, capture_output=True, text=True,
                 timeout=timeout, cwd=cwd)
     except FileNotFoundError:
         return dict(EMPTY, error=f'nie znajduję polecenia {claude}')
@@ -507,7 +518,7 @@ def ask(msg, system_file, claude='claude', model='claude-sonnet-5-6', effort='lo
         return dict(EMPTY, error=f'brak odpowiedzi w {timeout:g} s')
     except (OSError, subprocess.SubprocessError) as e:
         return dict(EMPTY, error=f'{type(e).__name__}: {e}'[:160])
-    r = parse(p.stdout)
+    r = parse(p.stdout, text_max)
     # words on the stdout of a run that failed are no answer of hers, and a document that says nothing is
     # no reason: what the run said on stderr is
     if r is None or (p.returncode != 0 and (r['text'] or r['error'] == NO_ANSWER)):
@@ -532,7 +543,7 @@ def sweep(d):
     except OSError:
         return
     for name in names:
-        m = re.fullmatch(r'wise-one-system\.(\d{1,9})\.txt', name)
+        m = re.fullmatch(r'wise-one-system\.(\d{1,9})(?:\.\w+)?\.txt', name)
         if m and not _alive(int(m.group(1))):
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(d, name))
@@ -540,7 +551,7 @@ def sweep(d):
 
 def family(model):
     """'sonnet' for 'claude-sonnet-5-6': the name the week's limit of a model goes by."""
-    return next((f for f in ('opus', 'sonnet', 'haiku') if f in str(model)), str(model))
+    return next((f for f in ('opus', 'sonnet', 'haiku', 'fable') if f in str(model)), str(model))
 
 
 class Talker:
@@ -548,7 +559,7 @@ class Talker:
     (memory), asks `claude -p` and writes the exchange down."""
 
     def __init__(self, sec, facts=None, week=None, memory=None, run=None, clock=time.time, log=print,
-                 env=os.environ, link=None, spawn=in_thread, kinds=lambda: ()):
+                 env=os.environ, link=None, spawn=in_thread, kinds=lambda: (), tag=''):
         self.sec = sec or {}
         self.facts = facts or (lambda now: [])  # what she knows right now, as lines
         self.week = week or (lambda fam: None)  # % of the week's Claude limit used for a model family
@@ -556,6 +567,7 @@ class Talker:
         self.run, self.clock, self.log, self.env = run or subprocess.run, clock, log, env
         self.kinds = kinds  # the kinds of action she may propose right now (actions.KINDS); none = she only talks
         self.link = link  # memory_link.MemoryLink: her memory is shared with a server; None = it stays here
+        self.tag = tag  # tells the system prompts of two talkers in one process apart
         self.spawn = spawn  # runs the sending to that server, off the answer's way
         if link is not None:
             link.begin(self.memory)
@@ -573,19 +585,20 @@ class Talker:
         return cls(sec, facts=lambda now: facts(wise, now, panels()) + (wise.choices(now) if kinds() else []),
                    week=lambda fam: limit_pct(wise.limits, fam), kinds=kinds, **kw)
 
-    def model(self):
-        """talk_model, or the lighter talk_fallback once the week's limit for it is at limit_gate."""
-        model, spare = self.sec.get('talk_model', 'claude-sonnet-5-6'), self.sec.get('talk_fallback', 'claude-haiku-5-5')
+    def model(self, asked=None):
+        """The model asked for or talk_model, or the lighter talk_fallback once the week's limit for it is at
+        limit_gate."""
+        model, spare = asked or self.sec.get('talk_model', 'claude-sonnet-5-6'), self.sec.get('talk_fallback', 'claude-haiku-5-5')
         pct = self.week(family(model))
         return spare if spare and pct is not None and pct >= float(self.sec.get('limit_gate', 90)) else model
 
     def tools(self):
         return [t for t in self.sec.get('talk_tools') or () if t in WEB_TOOLS]
 
-    def system_file(self, tools, shared='', kinds=()):
+    def system_file(self, tools, shared='', kinds=(), rules=None):
         """The private file with the system prompt; written again only when the persona changed.
         `shared` = the persona her linked memory brought, used when no persona_file is set."""
-        text = system(persona(self.sec.get('persona_file'), shared), tools, self.link is not None, kinds)
+        text = system(persona(self.sec.get('persona_file'), shared), tools, self.link is not None, kinds, rules)
         path = self._system_path()
         if text != self.system_text or not os.path.exists(path):
             if self.system_text is None:
@@ -595,7 +608,7 @@ class Talker:
         return path
 
     def _system_path(self):
-        return os.path.join(_runtime(self.env), f'wise-one-system.{os.getpid()}.txt')  # one a run: each has its own prompt
+        return os.path.join(_runtime(self.env), f'wise-one-system.{os.getpid()}{self.tag and "." + self.tag}.txt')  # one a run: each has its own prompt
 
     def close(self):
         """A run that ends takes its system prompt along (`talk --here`); the dashboard's goes with its next start."""
@@ -603,18 +616,19 @@ class Talker:
             os.remove(self._system_path())
         self.system_text = None
 
-    def answer(self, said, now=None):
+    def answer(self, said, now=None, place=None):
         """Her answer to what the owner said: a copy of EMPTY filled in, 'text' None and 'error' on trouble.
         A good answer is in the journal when this returns, with what it made her keep or forget, and
-        'note' says that for the bubble."""
+        'note' says that for the bubble. `place`: where the owner talks to her when it is not the desktop
+        (phone.Place): its rules, the shape of its answer, what it shows her, the model chosen there."""
         now = self.clock() if now is None else now
         said = ' '.join(str(said).split())[:SAID_MAX]
         past = self.memory.all()
         day = time.strftime('%Y-%m-%d', time.localtime(now))
         today = sum(1 for e in past if time.strftime('%Y-%m-%d', time.localtime(e.get('at') or 0)) == day)
         if today >= int(self.sec.get('talk_daily', 200)):
-            return dict(EMPTY, text=TIRED, mood='sleepy')
-        tools, model, kinds = self.tools(), self.model(), tuple(self.kinds())
+            return dict(EMPTY, text=TIRED, mood='sleepy', model=None)
+        tools, model, kinds = self.tools(), self.model(place and place.model), tuple(self.kinds())
         last = max(0, int(self.sec.get('talk_history', 8)))
         recent = past[-last:] if last else []
         # her memory on the server: the freshest it gives within its time limit, else the last one known
@@ -623,23 +637,27 @@ class Talker:
             here = {(e['you'], e['she']) for e in past[-50:]}
             recent = sorted(recent + [e for e in shared['recent'] if (e['you'], e['she']) not in here],
                             key=lambda e: e.get('at') or 0)[-last:]
+        if place:
+            recent = [dict(e, where=e.get('where') or 'na pulpicie') for e in recent]
         try:
-            path = self.system_file(tools, shared.get('persona') or '', kinds)
-            msg = prompt(said, now, self.facts(now), self.memory.notes(), recent, shared.get('lessons') or (),
+            path = self.system_file(tools, shared.get('persona') or '', kinds, place and place.rules)
+            msg = prompt(said, now, self.facts(now) + (place.knows if place else []), self.memory.notes(), recent, shared.get('lessons') or (),
                          shared.get('summaries') or ())
             r = ask(msg, path, claude=program(self.sec.get('claude', 'claude')) or 'claude', model=model,
                     effort=self.sec.get('talk_effort', 'low'), tools=tools,
                     timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=os.path.dirname(path),
-                    kinds=kinds)
+                    kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX)
         except OSError as e:  # the private file could not be written
             r = dict(EMPTY, error=f'{type(e).__name__}: {e}'[:160])
         if not kinds:
             r['action'] = None
+        r['model'] = model
         if r['text']:
             added, gone = [], []
             try:
                 added, gone = self.memory.learn(r['remember'], r['forget'], now)
-                self.memory.add(said, r['text'], r['mood'], now, kept=added, forgot=gone)
+                self.memory.add(said, cut(r['text'], TEXT_MAX), r['mood'], now, kept=added, forgot=gone,
+                                where=place.where if place else None)
                 unsaved = None
             except OSError as e:  # a full disk: she answers all the same, and says this one is not kept
                 unsaved = f'Tej rozmowy nie udało się zapisać: {_s(e, 90)}.'

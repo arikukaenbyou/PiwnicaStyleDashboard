@@ -1,4 +1,4 @@
-"""piwnica-dashboard run | detect | screenshot | inventory | updates | wise-one | talk"""
+"""piwnica-dashboard run | detect | screenshot | inventory | updates | wise-one | talk | phone"""
 import argparse
 import os
 import sys
@@ -411,6 +411,30 @@ def cmd_talk(args, cfg):
     return talkbox.run(cfg)
 
 
+def cmd_phone(args, cfg):
+    """The token for the owner's phone, as a QR code the Companion app opens; --new makes another one."""
+    import shutil
+    import subprocess
+
+    from . import phone
+    sec = cfg.get('wise_one') or {}
+    at = phone.listen_at(sec.get('phone_listen'))
+    if at is None:
+        print('piwnica-dashboard: set [wise_one] phone_listen to the address of this computer on the home network first',
+              file=sys.stderr)
+        return 1
+    had = phone.read_token(sec)
+    token = phone.new_token(sec) if args.new or not had else had
+    url = f'http://{at[0]}:{at[1]}'
+    if shutil.which('qrencode'):  # on stdin: the token stays off the command line
+        subprocess.run(['qrencode', '-t', 'ansiutf8', '-m', '2'], input=phone.pair_link(url, token).encode(), check=False)
+        print('Scan it with the camera of the phone that has the Companion app. It is a key: show it to nobody.')
+    else:
+        print('(install qrencode to get a QR code)')
+    print(f'address: {url}\ntoken:   {phone.token_path(sec)}' + (' (new, the old one is out)' if args.new and had else ''))
+    return 0
+
+
 def cmd_wise_one(args, cfg):
     """What Wise One would ask about, the triage verdicts and the scheduled starts; --ask-test, --cancel, --triage."""
     import time
@@ -515,6 +539,8 @@ def main(argv=None):
     tk.add_argument('--memory', action='store_true',
                     help='what she keeps: the remembered things and the last exchanges')
     tk.add_argument('--forget', type=int, metavar='N', help='drop remembered thing number N (see --memory)')
+    ph = sub.add_parser('phone', help='let your phone talk to the character: the token as a QR code')
+    ph.add_argument('--new', action='store_true', help='make a new token, the phone that has the old one is locked out')
     sc = sub.add_parser('screenshot', help='render one frame to a PNG (no window needed)')
     sc.add_argument('out')
     sc.add_argument('--size', default='1200x1920')
@@ -543,6 +569,8 @@ def main(argv=None):
         return cmd_mascot_act(args)
     if args.cmd == 'wise-one':
         return cmd_wise_one(args, cfg)
+    if args.cmd == 'phone':
+        return cmd_phone(args, cfg)
     if args.cmd == 'talk':
         return cmd_talk(args, cfg)
     if args.cmd in ('mascot-holdout', 'mascot-acts'):
