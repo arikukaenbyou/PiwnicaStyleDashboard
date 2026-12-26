@@ -4,6 +4,7 @@ project whose T3 Code thread was looked at last and how many threads are at work
 No GTK. The threads come with the T3 collector's answer (collect/t3code.py); front_app() asks the X server
 once per new question. Only the window's class is read, never its title: titles name documents and chats.
 """
+import ctypes
 import re
 import subprocess
 
@@ -36,6 +37,30 @@ def front_app(run=subprocess.run):
     if not cls or cls.lower() in DESKTOP:
         return None
     return APPS.get(cls.lower(), cls[:24])
+
+
+class _Idle(ctypes.Structure):  # XScreenSaverInfo
+    _fields_ = [('window', ctypes.c_ulong), ('state', ctypes.c_int), ('kind', ctypes.c_int),
+                ('since', ctypes.c_ulong), ('idle', ctypes.c_ulong), ('mask', ctypes.c_ulong)]
+
+
+def idle_seconds():
+    """How long nobody has touched the mouse or the keyboard, or None when X cannot tell (no libXss)."""
+    try:
+        x, xss = ctypes.CDLL('libX11.so.6'), ctypes.CDLL('libXss.so.1')
+    except OSError:
+        return None
+    x.XOpenDisplay.restype = x.XDefaultRootWindow.restype = ctypes.c_void_p
+    x.XDefaultRootWindow.argtypes = x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    xss.XScreenSaverQueryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_Idle)]
+    d = x.XOpenDisplay(None)
+    if not d:
+        return None
+    try:
+        info = _Idle()
+        return info.idle / 1000 if xss.XScreenSaverQueryInfo(d, x.XDefaultRootWindow(d), ctypes.byref(info)) else None
+    finally:
+        x.XCloseDisplay(d)
 
 
 def same_project(here, path, name):

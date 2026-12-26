@@ -132,6 +132,15 @@ def player(rate, volume, which=shutil.which):
                     '--latency-msec=200', '--client-name=piwnica-dashboard']
 
 
+def own_player(cmd, rate, volume):
+    """[wise_one] voice_player with {rate} and {volume} (0..100) filled in: another room's speaker, over ssh say."""
+    fill = {'{rate}': str(rate), '{volume}': str(round(max(0.0, min(1.0, float(volume))) * 100))}
+    out = [os.path.expanduser(c) for c in cmd]
+    for k, v in fill.items():
+        out = [c.replace(k, v) for c in out]
+    return out
+
+
 class Clip:
     """A sentence on its way from the server to the player: PCM pieces, None at its end."""
 
@@ -150,6 +159,7 @@ class Voice:
         self.turn = 0  # what was made for an earlier turn is not played any more
         self.server = self.playing = self.error = None
         self.used, self.closed, self.warm = clock(), False, False
+        self.here_until = 0  # voice_player failed: this computer's own speakers till then
         self.pace = 1.3  # seconds the server needs for a second of speech, as measured on the last sentence
         self.lock = threading.Lock()
 
@@ -313,7 +323,9 @@ class Voice:
                 self._trouble(f'{type(e).__name__}: {e}')
 
     def play(self, clip):
-        cmd = player(clip.rate, self.sec.get('voice_volume', 0.8), self.which)
+        volume, far = self.sec.get('voice_volume', 0.8), self.sec.get('voice_player') or []
+        far = far if self.clock() >= self.here_until else []
+        cmd = own_player(far, clip.rate, volume) if far else player(clip.rate, volume, self.which)
         if cmd is None:
             self._trouble('no paplay or pacat')
             return
@@ -332,11 +344,13 @@ class Voice:
                 p.stdin.write(piece)
                 p.stdin.flush()
             p.stdin.close()
-            p.wait()
-        except BrokenPipeError:  # hush() ended the player, or it has no sound server
-            p.wait()
-            if clip.turn == self.turn:
-                self._trouble(f'the player ended with {p.returncode}')
+        except BrokenPipeError:  # hush() ended the player, or it ended by itself
+            pass
+        try:
+            if p.wait() and clip.turn == self.turn:
+                self._trouble(f'{os.path.basename(cmd[0])} ended with {p.returncode}')
+                if far:
+                    self.here_until = self.clock() + 300
         finally:
             self.playing = None
 

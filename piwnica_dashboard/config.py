@@ -52,7 +52,8 @@ DEFAULTS = {
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
                  'talk_daily': 200, 'talk_actions': ['remind', 'task', 'thread'], 'task_project': 'Inbox', 'moods': {},
                  'voice': False, 'voice_url': '', 'voice_command': [], 'voice_model': 'tts', 'voice_name': '',
-                 'voice_volume': 0.8, 'voice_rate': 24000, 'voice_idle_min': 10,
+                 'voice_volume': 0.8, 'voice_rate': 24000,
+                 'voice_asks': True, 'voice_player': [], 'voice_idle_min': 10,
                  'link_url': '', 'link_token_file': '~/.config/piwnica-dashboard/luneta.token', 'link_timeout': 4},
 }
 
@@ -372,6 +373,13 @@ voice_name = ""
 voice_volume = 0.8
 # Samples a second of the server's PCM, when its answer does not say (24000 is OpenAI's; too low sounds slow and deep).
 voice_rate = 24000
+# Her own questions in the bubble too, each once and only while somebody is at the computer (mouse or keyboard in the
+# last two minutes); reminders always. false = only answers.
+voice_asks = true
+# Another speaker: a command that plays raw 16-bit mono PCM from stdin, with {rate} and {volume} (0..100) filled in.
+# When it fails she speaks from this computer for five minutes. [] = paplay here.
+# voice_player = ["ssh", "-o", "ConnectTimeout=3", "speaker", "aplay -q -t raw -f S16_LE -c 1 -r {rate}"]
+voice_player = []
 # One memory for the desktop and for where else she talks to you: the address of a server that keeps it
 # (the one in [afterlife] base_url; the route and the fields are in docs/CONTRACT.md) and the file with your device
 # token for it. Before an answer she asks it for what it knows about the two of you (lessons, summaries, the last

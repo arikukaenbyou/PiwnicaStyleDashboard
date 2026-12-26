@@ -68,6 +68,7 @@ class TestWiseOneDriver(unittest.TestCase):
         d.t3, d.vik = SimpleNamespace(sample=lambda: {}), None
         d.limits, d.playing, d.game = lambda: None, lambda: False, lambda: False
         d.voice, d.voice_on, d.said_aloud, d.in_game = None, False, None, False
+        d.voice_asks, d.asked_aloud = True, {}
         d.spawn = lambda cmd, trouble: self.spawned.append(cmd)
 
     def test_what_was_said_shows_at_once_and_her_answer_comes_with_its_mood(self):
@@ -136,6 +137,32 @@ class TestWiseOneDriver(unittest.TestCase):
         self.assertEqual(calls[3:], [('release',)])  # the graphics card back, once a game
         d.voice.error = 'no pw-play or paplay'
         self.assertEqual(d.status()['error'], 'voice: no pw-play or paplay')
+
+    def test_a_question_is_read_once_and_only_to_somebody(self):
+        d, said, idle = self.d, [], [600]
+        d.voice = SimpleNamespace(say=said.append, allowed=lambda: d.allowed, hush=lambda: None)
+        d.allowed = True
+        q = {'id': 't3:a#1', 'key': 't3:a', 'sig': 'run1', 'kind': 't3', 'head': 'Pytanie', 'text': 'Wątek czeka.'}
+        with mock.patch.object(app, 'idle_seconds', lambda: idle[0]):
+            d.show(q)
+            self.assertEqual(said, [])  # an empty room
+            idle[0] = 1
+            d.allowed = False  # a game
+            d.show(q)
+            d.allowed = True
+            d.show(q)
+            d.show(q)
+            d.show(dict(q, id='t3:a#2'))  # back after an hour
+            self.assertEqual(said, ['Wątek czeka.'])
+            d.show(dict(q, sig='run2', text='Czeka znowu.'))
+            idle[0] = None  # X cannot tell
+            d.show(dict(q, key='due:1', text='Termin.'))
+            idle[0] = 600
+            d.show(dict(q, key='remind:1', kind='remind', text='Pranie.'))
+            self.assertEqual(said[1:], ['Czeka znowu.', 'Termin.', 'Pranie.'])
+            d.voice_asks = False
+            d.show(dict(q, key='due:2'))
+            self.assertEqual(len(said), 4)
 
     def test_the_voice_switch_works_without_a_restart_and_never_over_a_game(self):
         d = self.d

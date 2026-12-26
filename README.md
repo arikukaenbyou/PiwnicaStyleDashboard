@@ -319,7 +319,9 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   with OpenAI's `POST /v1/audio/speech` (streamed PCM, or a WAV), over http or on a Unix socket. It gets the words of
   her answers, so keep it local. With `voice_command` the dashboard starts the server when you write to her and stops
   it after `voice_idle_min` minutes without a word, so the graphics card is free in between. An answer is read
-  sentence by sentence, each while the rest of it is being made; a click on the bubble or your next sentence stops her. She is silent in `quiet_hours`, during
+  sentence by sentence, each while the rest of it is being made; a click on the bubble or your next sentence stops her. Her own questions are read too (`voice_asks`), each once
+  and only while somebody is at the computer. `voice_player` sends the sound to another speaker, over ssh for
+  example. She is silent in `quiet_hours`, during
   a game and over anything fullscreen, and `voice = false` silences her at once, without a restart. No voice and no
   model come with the dashboard.
 - **One memory with a server (optional):** `link_url` names a server that keeps her memory too, so the desktop and
@@ -454,7 +456,8 @@ kliknięcia i omija postać na tapecie (maska holdout).
 - **Głos (`voice`, `voice_url`, `voice_command`):** czyta jej odpowiedzi na głos przez serwer mowy na tym komputerze
   (`POST /v1/audio/speech`, strumień PCM albo WAV; http albo gniazdo `unix:/ścieżka`). Dashboard sam go odpala, gdy do niej piszesz,
   i zatrzymuje po `voice_idle_min` minutach ciszy oraz przy starcie gry. Klik w dymek albo następne zdanie przerywa
-  czytanie. Milczy w `quiet_hours`, w grze i przy pełnym ekranie; `voice = false` ucisza ją od razu, bez restartu.
+  czytanie. Czyta też swoje pytania (`voice_asks`), każde raz i tylko, gdy ktoś siedzi przy komputerze.
+  `voice_player` wysyła dźwięk na inny głośnik, np. przez ssh. Milczy w `quiet_hours`, w grze i przy pełnym ekranie; `voice = false` ucisza ją od razu, bez restartu.
   Głosu ani modelu nie ma w repo.
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.
   Miejsce, które dotyka postaci, wychodzi poza ekran albo nachodzi na inny panel, jest pomijane.

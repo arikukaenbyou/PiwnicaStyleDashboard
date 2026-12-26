@@ -26,11 +26,12 @@ from . import config as config_mod  # noqa: E402
 from .anvil import AnvilWatch  # noqa: E402
 from .collect.t3code import app_link  # noqa: E402
 from .collector import Collector  # noqa: E402
-from .context import active_prop  # noqa: E402
+from .context import active_prop, idle_seconds  # noqa: E402
 from .games import game_running  # noqa: E402
 from .scene import Scene, load_holdout  # noqa: E402
 
 TITLE = 'piwnica-dashboard'
+AWAY = 120  # s without the mouse and the keyboard: nobody is there to hear a question
 
 
 def monitors():
@@ -274,6 +275,7 @@ class WiseOneDriver:
         self.wise = wise_one.WiseOne(sec, log=log)
         self.talk, self.moods, self.reacted, self.linked = None, sec.get('moods') or {}, None, False
         self.voice, self.voice_on, self.said_aloud, self.in_game = None, bool(sec.get('voice')), None, False
+        self.voice_asks, self.asked_aloud = bool(sec.get('voice_asks', True)), {}
         if sec.get('talk', True):
             from . import talk
             from .voice import Voice
@@ -335,6 +337,18 @@ class WiseOneDriver:
         if self.voice and q.get('aloud') and q.get('aloud') != self.said_aloud:  # once, whatever else the bubble changes
             self.said_aloud = q['aloud']
             self.voice.say(q['text'])
+        elif self.voice and q['kind'] != 'talk':
+            self.ask_aloud(q)
+
+    def ask_aloud(self, q):
+        """A question of hers, once -- also when it comes back in an hour -- and not into an empty room: it waits until
+        the owner touches the mouse or the keyboard. A reminder is said when its time comes."""
+        if not self.voice_asks or self.asked_aloud.get(q['key']) == q['sig'] or not self.voice.allowed():
+            return
+        if q['kind'] not in ('remind', 'test') and (idle_seconds() or 0) > AWAY:
+            return
+        self.asked_aloud[q['key']] = q['sig']
+        self.voice.say(q['text'])
 
     def tick(self):
         m = self.mascot

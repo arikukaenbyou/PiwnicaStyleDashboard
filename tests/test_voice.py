@@ -225,7 +225,24 @@ class TestVoice(unittest.TestCase):
         v.say('Halo, halo, słychać mnie?')
         self.run_jobs(v)
         v.play(v.clips.get())
-        self.assertIn('player ended', v.error)
+        self.assertIn('paplay ended with 1', v.error)
+
+    def test_another_speaker_and_this_one_when_it_fails(self):
+        v = self.voice(voice_player=['ssh', 'speaker', 'aplay -r {rate} -v {volume}'], voice_volume=0.5)
+        v.say('Halo, halo, słychać mnie?')
+        self.run_jobs(v)
+        start = v.popen
+        v.popen = lambda cmd, **kw: (start(cmd, **kw), setattr(self.procs[-1], 'returncode', 255), self.procs[-1])[2]
+        v.play(v.clips.get())
+        self.assertEqual(self.procs[-1].cmd, ['ssh', 'speaker', 'aplay -r 1000 -v 50'])
+        self.assertIn('ssh ended with 255', v.error)
+        v.popen = start
+        for wait, exe in ((0, '/usr/bin/paplay'), (301, 'ssh')):
+            self.t += wait
+            v.say('Halo, halo, słychać mnie?')
+            self.run_jobs(v)
+            v.play(v.clips.get())
+            self.assertEqual(self.procs[-1].cmd[0], exe)
 
     def test_player(self):
         self.assertIn('--volume=65536', voice.player(24000, 2, lambda n: n if n == 'pacat' else None))
