@@ -254,7 +254,8 @@ none in `quiet_hours`; one left unanswered for 10 minutes steps aside for an hou
 
 - **T3 Code threads that wait for you:** a question or an approval, a plan to accept, a failed run, a finished run
   you have not opened. Read from T3 Code's state database, read-only, in a few milliseconds: the `t3` CLI would
-  cost almost a second of CPU per call. *Otwórz* opens the thread.
+  cost almost a second of CPU per call. *Otwórz* opens the thread in the T3 Code app, or in the
+  browser when no app is registered for `t3code://` links.
 - **Vikunja due dates** that are near (`due_days`) or past. Needs `vikunja_url` and an API token in `token_file`;
   asking writes nothing to Vikunja.
 - **Which task to hand to an agent, when, and on which model.** A task whose description says `Kto bierze: sesja
@@ -417,7 +418,8 @@ kliknięcia i omija postać na tapecie (maska holdout).
   Pyta o wątki T3 Code czekające na Ciebie (pytanie, zgoda, plan, błąd, nieobejrzany koniec), o terminy z Vikunji
   i o to, które zadanie dać agentowi, kiedy i jakim modelem: Sonnet 5.6, a Opus 5.6 przy trudnym (ocena krótkim
   `claude -p` na Sonnecie). O wybranej porze sama odpala wątek T3 w nowym worktree. Przy prawie zużytym limicie
-  tygodnia pyta jeszcze raz. Samo pytanie nic do Vikunji nie pisze. `piwnica-dashboard wise-one` pokazuje, o co by zapytała.
+  tygodnia pyta jeszcze raz. Samo pytanie nic do Vikunji nie pisze. *Otwórz* otwiera wątek
+  w aplikacji T3 Code (bez niej w przeglądarce). `piwnica-dashboard wise-one` pokazuje, o co by zapytała.
   Widzi, co teraz robisz: najpierw pyta o projekt, którego wątek T3 otwierałeś ostatnio, i jednym zdaniem mówi,
   co zauważyła (gra, ten projekt, liczba pracujących wątków albo nazwa programu na wierzchu, nigdy tytuł okna).
   Wyłącza to `context = false`.

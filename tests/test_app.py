@@ -102,6 +102,15 @@ class TestWiseOneDriver(unittest.TestCase):
         d.on_answer(q['id'], 'ok')
         self.assertEqual((m.unasked, len(self.spawned)), (2, 1))  # closed by the click and by the tick after it
 
+    def test_open_goes_to_the_t3_app_not_the_browser(self):
+        d = self.d
+        self.wise.answer = lambda qid, choice: [('open', 'https://app.t3.codes/threads/e/t')]
+        for handler, link in ((object(), 't3code://threads/e/t'), (None, 'https://app.t3.codes/threads/e/t')):
+            gio = SimpleNamespace(AppInfo=SimpleNamespace(get_default_for_uri_scheme=lambda scheme, h=handler: h))
+            with mock.patch.object(app, 'Gio', gio):
+                d.on_answer('t3:t#1', 'open')
+            self.assertEqual(self.spawned.pop(), ['xdg-open', link])
+
     def test_a_proposal_shows_and_its_click_does_it(self):
         d, m = self.d, self.d.mascot
         self.wise.talker = lambda text, now: {'text': 'Przypomnieć?', 'mood': 'happy', 'error': None,

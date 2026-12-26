@@ -85,6 +85,13 @@ class TestT3Code(unittest.TestCase):
         self.assertEqual(ask['link'], 'https://app.t3.codes/threads/env-1/ask')
         self.assertEqual(r['link_base'], 'https://app.t3.codes/threads/env-1')
 
+    def test_a_thread_opens_in_the_app_when_there_is_one(self):
+        web = 'https://app.t3.codes/threads/env-1/ask'
+        self.assertEqual(t3code.app_link(web, {'t3code': 'app'}.get), 't3code://threads/env-1/ask')
+        self.assertEqual(t3code.app_link(web, lambda scheme: None), web)  # no app: the browser, as before
+        for other in ('https://time.example/tasks/7', ''):
+            self.assertEqual(t3code.app_link(other, {'t3code': 'app'}.get), other)
+
     def test_nothing_to_ask_about(self):
         self.t3.thread('running', status='running')
         self.t3.thread('seen', seen=NOW - 60)  # opened after the run ended
