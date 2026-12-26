@@ -44,6 +44,7 @@ T3_TEXT = {
     'finished': ('Wątek skończył', '„{title}” ({project}) skończył pracę. Zerkniesz?'),
 }
 MAX_REMINDERS = 100
+NO_TRACE = ' Tego wyniku nie udało się zapisać w dzienniku.'
 DEFAULT_MODELS = {
     'sonnet': {'provider': 'claudeAgent', 'model': 'claude-sonnet-5-6', 'effort': 'medium', 'label': 'Sonnet 5.6'},
     'opus': {'provider': 'claudeAgent', 'model': 'claude-opus-5-6', 'effort': 'high', 'label': 'Opus 5.6'},
@@ -672,6 +673,9 @@ class WiseOne:
         if r.get('action'):
             a, why = actions.check(r['action'], now, self.can(), self._projects(), self._repos(),
                                    self.sec.get('task_project', 'Inbox'))
+            if why:
+                self._trace('refused', aid, now, kind=str(r['action'].get('kind'))[:20], why=why,
+                            text=actions.clean(r['action'].get('text'), actions.TEXT_MAX))
         if a and not self._trace('proposed', aid, now, kind=a['kind'], text=a['text'],
                                  **{k: a[k] for k in ('more', 'project', 'repo', 'model') if a.get(k)},
                                  **({'due': a['at']} if 'at' in a else {})):
@@ -700,6 +704,7 @@ class WiseOne:
         """The owner's click on a proposal."""
         a, aid = q['action'], q['aid']
         if choice.startswith('model:') and a['kind'] == 'thread' and choice[6:] in self.models:
+            self._trace('model', aid, now, kind=a['kind'], model=choice[6:])
             self._offer(q['said'], q['text'], dict(a, model=choice[6:]), aid, now, note=q.get('note'))
         elif choice == 'yes':
             if self._trace('yes', aid, now, kind=a['kind'], text=a['text'], **({'model': a['model']} if 'model' in a else {})):
@@ -719,7 +724,8 @@ class WiseOne:
         """An action that took a while is over: written down, and said where the owner waits for it -- or as
         a note, when the bubble went on to something else."""
         now = self.clock()
-        self._trace('done' if ok else 'failed', aid, now, kind=kind, **fields)
+        if not self._trace('done' if ok else 'failed', aid, now, kind=kind, **fields):
+            text += NO_TRACE
         if self.current is not None and self.current.get('doing') == aid:
             self._told(kind, text, now, ok, link)
         else:
@@ -740,8 +746,8 @@ class WiseOne:
             self._trace('failed', aid, now, kind='remind', error=why)
             self._told('remind', f'Nie zapisałam przypomnienia: {why}.', now, ok=False)
             return
-        self._trace('done', aid, now, kind='remind')
-        self._told('remind', f'Zapisane. Przypomnę {actions.when_exactly(a["at"], now)}.', now)
+        traced = self._trace('done', aid, now, kind='remind')
+        self._told('remind', f'Zapisane. Przypomnę {actions.when_exactly(a["at"], now)}.' + ('' if traced else NO_TRACE), now)
 
     def _do_task(self, a, aid, now):
         self._wait_for(aid, 'task', 'Dodaję do Vikunji…', now)
@@ -752,6 +758,7 @@ class WiseOne:
             except Exception as e:  # noqa: BLE001 -- the request may have gone out before it broke
                 r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
             with self.lock:
+                self.reload_if_changed()
                 if r.get('id'):
                     self._finish(aid, 'task', True, f'Dodane: #{r["id"]} „{a["text"]}” ({a["project"]}).', r.get('link'),
                                  task=r['id'])
@@ -782,6 +789,9 @@ class WiseOne:
         self._set_go(tid)
         self._wait_for(aid, 'thread', 'Odpalam wątek…', now)
         self._start_due(now, only=tid)
+        if any(s['id'] == tid and not s.get('starting') for s in self.st['scheduled']):  # its mark could not be written
+            self.st['scheduled'] = [s for s in self.st['scheduled'] if s['id'] != tid]
+            self._finish(aid, 'thread', False, f'Nie odpaliłam „{a["text"]}”: nie mogę zapisać stanu.', error='state')
 
     def recover(self, now=None):
         """The dashboard has started: a task it was adding when it stopped may be in Vikunja or not."""
@@ -799,6 +809,7 @@ class WiseOne:
         [('talk', None)] (the box to write to her in)."""
         now = self.clock() if now is None else now
         with self.lock:
+            self.reload_if_changed()  # what `wise-one --cancel` dropped a moment ago does not come back with the save
             q = self.current
             if q is None or q['id'] != qid:
                 return []
@@ -943,6 +954,7 @@ class WiseOne:
                 except Exception as e:  # noqa: BLE001 -- reported like any failed start
                     r = {'error': f'{type(e).__name__}: {e}'[:160]}
                 with self.lock:
+                    self.reload_if_changed()  # before the mark below goes: this start is still under way for _load()
                     self.launching.discard(s['id'])
                     self.st['scheduled'] = [x for x in self.st['scheduled'] if x['id'] != s['id']]
                     t = self.clock()

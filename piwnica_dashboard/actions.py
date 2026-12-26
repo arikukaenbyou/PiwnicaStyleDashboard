@@ -23,7 +23,8 @@ MORE_MAX = 1500  # characters of a task's description, of a thread's order
 FAR = 366 * 86400  # s ahead a reminder or a start may be set for
 LATE = 90  # s ago that still counts as "now": a call takes a few seconds, a clock names whole minutes
 # what became of a proposal, in the words for the model
-WORDS = {'proposed': 'czeka na kliknięcie', 'yes': 'zatwierdzone, w toku albo zaplanowane', 'no': 'odrzucone', 'expired': 'bez odpowiedzi, przepadło',
+WORDS = {'proposed': 'czeka na kliknięcie', 'model': 'czeka na kliknięcie', 'refused': 'nie do zrobienia',
+         'yes': 'zatwierdzone, w toku albo zaplanowane', 'no': 'odrzucone', 'expired': 'bez odpowiedzi, przepadło',
          'replaced': 'przepadło, bo rozmowa poszła dalej', 'done': 'zrobione', 'failed': 'nie udało się',
          'unknown': 'nie wiadomo, czy się udało'}
 
@@ -130,10 +131,12 @@ def details(a, now, label='', warn=''):
     if a['kind'] == 'remind':
         return f'Przypomnienie {when_exactly(a["at"], now)}:\n{a["text"]}'
     if a['kind'] == 'task':
-        return f'Nowe zadanie w Vikunji, projekt „{a["project"]}”:\n{a["text"]}' + (f'\nOpis: {a["more"]}' if a['more'] else '')
+        return (f'Nowe zadanie w Vikunji, projekt „{a["project"]}”:\n{a["text"]}' + (f'\nOpis: {a["more"]}' if a['more'] else '')
+                + '\n(z dopiskiem, że dodała je Wise One z pulpitu)')
     start = f'start {when_exactly(a["at"], now)}' if a.get('at') and a['at'] > now else 'od razu'
     return (f'Wątek w T3 Code, repo „{a["repo"]}”, {label or a["model"]}, {start}:\n{a["text"]}'
-            + (f'\nPolecenie: {a["more"]}' if a['more'] != a['text'] else '') + (f'\n{warn}' if warn else ''))
+            + (f'\nPolecenie: {a["more"]}' if a['more'] != a['text'] else '')
+            + '\n(i stałe zasady: krótki plan, testy, commit; bez pusha i PR bez „go”)' + (f'\n{warn}' if warn else ''))
 
 
 def when_exactly(at, now):

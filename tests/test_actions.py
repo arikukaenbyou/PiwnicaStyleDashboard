@@ -50,7 +50,8 @@ class TestCheck(unittest.TestCase):
     def test_a_task_goes_to_a_known_project_or_the_inbox(self):
         a, _ = check({'kind': 'task', 'text': 'Napraw HUD', 'more': 'raz\n\n  dwa ', 'project': 'luneta'})
         self.assertEqual(a, {'kind': 'task', 'text': 'Napraw HUD', 'more': 'raz\ndwa', 'project': 'Luneta', 'project_id': 15})
-        self.assertEqual(actions.details(a, NOON), 'Nowe zadanie w Vikunji, projekt „Luneta”:\nNapraw HUD\nOpis: raz\ndwa')
+        self.assertEqual(actions.details(a, NOON), 'Nowe zadanie w Vikunji, projekt „Luneta”:\nNapraw HUD\nOpis: raz\ndwa'
+                         '\n(z dopiskiem, że dodała je Wise One z pulpitu)')
         a, _ = check({'kind': 'task', 'text': 'x', 'project': 'wymyślony', 'project_id': 99})
         self.assertEqual((a['project'], a['project_id']), ('Inbox', 1))
         self.assertEqual(check({'kind': 'task', 'text': 'x'}, inbox='Brak')[1], 'nie znam projektu „Brak” w Vikunji')
@@ -60,10 +61,11 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(a, {'kind': 'thread', 'text': 'README', 'more': 'Popraw README.', 'repo': 'Luneta',
                              'path': '/repos/Luneta', 'model': 'sonnet'})
         self.assertEqual(actions.details(a, NOON, 'Sonnet 5.6', 'Uwaga.'),
-                         'Wątek w T3 Code, repo „Luneta”, Sonnet 5.6, od razu:\nREADME\nPolecenie: Popraw README.\nUwaga.')
+                         'Wątek w T3 Code, repo „Luneta”, Sonnet 5.6, od razu:\nREADME\nPolecenie: Popraw README.'
+                         '\n(i stałe zasady: krótki plan, testy, commit; bez pusha i PR bez „go”)\nUwaga.')
         a, _ = check({'kind': 'thread', 'text': 'README', 'repo': 'piwnica', 'at': '20:00', 'model': 'opus'})
         self.assertEqual((a['more'], a['model'], a['at']), ('README', 'opus', NOON + 8 * 3600))
-        self.assertEqual(actions.details(a, NOON), 'Wątek w T3 Code, repo „piwnica”, opus, start dziś 20:00:\nREADME')
+        self.assertTrue(actions.details(a, NOON).startswith('Wątek w T3 Code, repo „piwnica”, opus, start dziś 20:00:\nREADME\n(i'))
         self.assertEqual(check({'kind': 'thread', 'text': 'x', 'repo': '../etc'})[1], 'nie znam repo „../etc”')
         self.assertEqual(check({'kind': 'thread', 'text': 'x'})[1], 'nie wiem, w którym repo')
 
@@ -284,7 +286,8 @@ class TestDoing(Tmp):
         w = self.make()
         w.limits = [{'label': 'week', 'pct': 95.0}]
         q = self.ask(w, {'kind': 'thread', 'text': 'README', 'more': 'Popraw README.', 'repo': 'luneta'})
-        self.assertIn('Sonnet 5.6, od razu:\nREADME\nPolecenie: Popraw README.\nUwaga: limit tygodnia jest zużyty w 95%.', q['plan'])
+        self.assertIn('Sonnet 5.6, od razu:\nREADME\nPolecenie: Popraw README.\n(i stałe zasady', q['plan'])
+        self.assertIn('\nUwaga: limit tygodnia jest zużyty w 95%.', q['plan'])
         self.assertIn(['model:opus', 'Opus 5.6 zamiast'], q['choices'])
         w.answer(q['id'], 'model:opus')
         q2 = w.step()
@@ -299,7 +302,7 @@ class TestDoing(Tmp):
                          ('polecenie-20270115-120000', os.path.join(self.repos, 'Luneta'), 'Popraw README.', 'claude-opus-5-6'))
         q = w.step()
         self.assertEqual((q['text'], q['link']), ('„README” robi Opus 5.6 w T3 Code.', 'https://t3/th9'))
-        self.assertEqual((w.st['scheduled'], self.trail()), ([], ['proposed', 'yes', 'done']))
+        self.assertEqual((w.st['scheduled'], self.trail()), ([], ['proposed', 'model', 'yes', 'done']))
         cmd = wo.start_command('t3', s, w.models['opus'], 'origin/main')
         self.assertEqual((cmd[cmd.index('--title') + 1], cmd[cmd.index('--branch') + 1]),
                          ('README', 'wise-one/polecenie-20270115-120000'))
@@ -328,7 +331,34 @@ class TestDoing(Tmp):
         self.assertEqual((q['note'], q['choices']), ('Tego nie zrobię: ta pora już minęła (dziś 8:00).',
                                                      [['reply', 'Odpowiedz'], ['ok', 'OK']]))
         self.assertNotIn('plan', q)
-        self.assertEqual(self.trail(), [])
+        self.assertEqual(self.trail(), ['refused'])
+
+    def test_what_the_cli_called_off_does_not_come_back_with_the_next_click(self):
+        w = self.make()
+        w.answer(self.ask(w)['id'], 'yes')
+        w.answer(w.step()['id'], 'ok')
+        q = self.ask(w, {'kind': 'task', 'text': 'x'})
+        self.assertTrue(self.make().cancel(w.st['reminders'][0]['id']))  # another process, right before the click
+        os.utime(w.path, (time.time() + 5, time.time() + 5))  # a coarse filesystem clock
+        w.answer(q['id'], 'yes')
+        self.assertEqual((w.st['reminders'], self.make().st['reminders']), ([], []))
+
+    def test_a_start_that_cannot_be_marked_is_told_and_not_left_hanging(self):
+        w = self.make()
+        q, path = self.ask(w, {'kind': 'thread', 'text': 'README', 'repo': 'Luneta'}), w.path
+        w.path = '/dev/null/x/wise-one.json'
+        w.answer(q['id'], 'yes')
+        self.assertEqual(w.current['text'], 'Nie odpaliłam „README”: nie mogę zapisać stanu.')
+        w.path = path
+        w.step()
+        self.assertEqual((self.launched, self.jobs, w.st['scheduled'], self.trail()), ([], [], [], ['proposed', 'yes', 'failed']))
+
+    def test_a_result_that_left_no_trace_is_said_to(self):
+        w = self.make()
+        w.answer(self.ask(w, {'kind': 'task', 'text': 'x'})['id'], 'yes')
+        w.journal.file = '/dev/null/x'
+        self.jobs.pop()()
+        self.assertEqual(w.step()['text'], 'Dodane: #77 „x” (Inbox). Tego wyniku nie udało się zapisać w dzienniku.')
 
     def test_without_a_trace_or_a_place_to_keep_it_nothing_is_done(self):
         w = self.make()
