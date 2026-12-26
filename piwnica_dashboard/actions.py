@@ -26,7 +26,6 @@ LATE = 90  # s ago that still counts as "now": a call takes a few seconds, a clo
 WORDS = {'proposed': 'czeka na kliknięcie', 'yes': 'zatwierdzone, w toku albo zaplanowane', 'no': 'odrzucone', 'expired': 'bez odpowiedzi, przepadło',
          'replaced': 'przepadło, bo rozmowa poszła dalej', 'done': 'zrobione', 'failed': 'nie udało się',
          'unknown': 'nie wiadomo, czy się udało'}
-ENDS = ('no', 'expired', 'replaced', 'done', 'failed', 'unknown')
 
 RULE = """\
 - Sama niczego nie uruchamiasz, nie zapisujesz i nie wysyłasz. Możesz zaproponować jedną rzecz w polu action:
@@ -118,7 +117,8 @@ def check(raw, now, kinds=KINDS, projects=None, repos=None, inbox=''):
     if kind == 'thread':
         name = _named(raw.get('repo'), repos or {})
         if name is None:
-            return None, (f'nie znam repo „{clean(raw.get("repo"), 60)}”' if clean(raw.get('repo'), 60) else 'nie wiem, w którym repo')
+            said = clean(raw.get('repo'), 60)
+            return None, f'nie znam repo „{said}”' if said else 'nie wiem, w którym repo'
         out.update(repo=name, path=repos[name], model=raw['model'] if raw.get('model') in MODELS else 'sonnet')
         out['more'] = out['more'] or out['text']
     return out, None
@@ -204,7 +204,6 @@ def lines(journal, now):
     """What became of her last proposals, for the message to the model."""
     out = []
     for d, what in journal.last(now):
-        text, at = clean(d.get('text'), 120), d.get('due')
-        out.append(f'- {NAMES.get(d.get("kind"), "Coś")} „{text}”' + (f' ({fmt_when(at, now)})' if isinstance(at, (int, float)) else '')
-                   + f': {WORDS.get(what, what)}')
+        due = f' ({fmt_when(d["due"], now)})' if isinstance(d.get('due'), (int, float)) else ''
+        out.append(f'- {NAMES.get(d.get("kind"), "Coś")} „{clean(d.get("text"), 120)}”{due}: {WORDS.get(what, what)}')
     return ['Twoje ostatnie propozycje i co się z nimi stało:'] + out if out else []

@@ -753,7 +753,8 @@ class WiseOne:
                 r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
             with self.lock:
                 if r.get('id'):
-                    self._finish(aid, 'task', True, f'Dodane: #{r["id"]} „{a["text"]}” ({a["project"]}).', r.get('link'), task=r['id'])
+                    self._finish(aid, 'task', True, f'Dodane: #{r["id"]} „{a["text"]}” ({a["project"]}).', r.get('link'),
+                                 task=r['id'])
                 else:
                     self._finish(aid, 'task', False, f'Nie udało się dodać „{a["text"]}”: {r.get("error")}.'
                                  + (' Zadanie mogło jednak powstać: sprawdź w Vikunji, zanim dodasz je drugi raz.'

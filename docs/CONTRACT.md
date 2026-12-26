@@ -265,6 +265,11 @@ repo …”), `due_date`, `done`, `done_at`, `priority`, `project_id`, `created`
 `comment` (zaczyna się od „biorę” albo „oddaję”). Brak pola = zadanie bez terminu albo niewybrane. Bez tokenu
 albo przed pierwszą udaną odpowiedzią: Wise One pyta tylko o wątki T3 Code, kowadło milczy.
 
+Projekty: `id`, `title`, `is_archived` (bez archiwalnych i bez widoków z `id` poniżej zera); bez nich Wise One nie
+proponuje zadań. Jedyny zapis to nowe zadanie: `{"title": tekst, "description": HTML z akapitów <p>}`, a z odpowiedzi
+czytane jest `id`. Kod 4xx to odmowa; 5xx, przekroczony czas albo odpowiedź bez `id` znaczą „nie wiadomo, czy
+powstało”: dashboard nie ponawia, tylko prosi o sprawdzenie. Zmian, zamykania i usuwania zadań w kodzie nie ma.
+
 ## Forgejo
 
 Kod: `collect/builds.py`, panel „builds”. Czytane: `workflow_runs[]` (`id`, `status`, `prettyref`, `title`,

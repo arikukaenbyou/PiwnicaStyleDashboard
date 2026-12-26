@@ -256,7 +256,7 @@ none in `quiet_hours`; one left unanswered for 10 minutes steps aside for an hou
   you have not opened. Read from T3 Code's state database, read-only, in a few milliseconds: the `t3` CLI would
   cost almost a second of CPU per call. *Otwórz* opens the thread.
 - **Vikunja due dates** that are near (`due_days`) or past. Needs `vikunja_url` and an API token in `token_file`;
-  nothing is written to Vikunja.
+  asking writes nothing to Vikunja.
 - **Which task to hand to an agent, when, and on which model.** A task whose description says `Kto bierze: sesja
   w repo <repo> (<host>)`, for a git repo in `repos_dir` on this host and not taken yet, is judged once by a short
   `claude -p` call on Sonnet (no tools, no MCP, no settings): is it ready for an agent, and does it need Opus? You
@@ -272,10 +272,10 @@ or the program in front, by its name; window titles are never read). `context = 
 piwnica-dashboard wise-one            # what it would ask about now, the verdicts, the scheduled starts
 piwnica-dashboard wise-one --triage   # judge the candidates without a verdict now
 piwnica-dashboard wise-one --ask-test # a test question in the running bubble
-piwnica-dashboard wise-one --cancel 943
+piwnica-dashboard wise-one --cancel 943   # a scheduled start, or a reminder by the id listed
 ```
 
-Its state (answers, snoozes, verdicts, scheduled starts) is kept in `~/.local/state/piwnica-dashboard/wise-one.json`.
+Its state (answers, snoozes, verdicts, scheduled starts, reminders) is kept in `~/.local/state/piwnica-dashboard/wise-one.json`.
 Polling costs ~8 ms of CPU a minute.
 
 ### Talking to the character (optional)
@@ -298,11 +298,22 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   thing, or drop it with `talk --forget N`. When an answer makes her keep or drop something, a line under it says
   what (*Zapisane w pamięci: …*, *Usunięte z pamięci: …*) and the journal keeps it with the exchange: nothing she
   remembers changes out of your sight, and one answer drops five things at most.
-- **What she can do:** talk. The call has no MCP servers, no settings and no tools. `talk_tools = ["WebSearch",
+- **What she can do when you ask:** a reminder in the bubble at a time you name, a new Vikunja task, a T3 Code thread
+  for an order (a new worktree of a clone in `repos_dir`; Sonnet or Opus, now or later). She only proposes it.
+  Under her answer the dashboard says in its own words exactly what would happen, and it happens after you click
+  *Tak*, never before and never because of words alone; a long order has to be scrolled to its end first. *Nie*,
+  three minutes of silence or your next sentence let it go. Every proposal, your decision and the outcome is a line
+  in `wise-one-actions.jsonl` next to her other files; what cannot be written there is not done. A reminder survives
+  a restart, shows also in the quiet hours and during a game (once she is on screen: with `[mascot] in_games = false`
+  that is after it) and stays until you click it. `talk_actions` picks the kinds (`[]` = she only talks), a task that
+  fits no project goes to `task_project`. A task needs a token that may create tasks; nothing here can change,
+  close or delete one. `talk --here` cannot do any of this: there is nothing to click.
+- **What the model behind her can reach:** nothing by itself. The call has no MCP servers, no settings and no tools. `talk_tools = ["WebSearch",
   "WebFetch"]` lets her look things up on the web (such an answer takes about ten seconds); nothing else is
   accepted there. With them on, the text of a page she reads is in the same call as what she knows (the titles
   of your tasks and threads), and a page written to mislead a model could try to make her fetch an address that
-  carries some of it. Leave them off if that matters to you.
+  carries some of it, or to propose an action you did not ask for: read what stands above *Tak*. Leave them off
+  if that matters to you.
 - **One memory with a server (optional):** `link_url` names a server that keeps her memory too, so the desktop and
   wherever else she talks to you share it; `link_token_file` holds your device token for it. Before an answer she
   asks it for what it knows about the two of you (lessons, summaries of earlier conversations, the last exchanges
@@ -317,6 +328,7 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
 ```sh
 piwnica-dashboard talk                   # the box to write in
 piwnica-dashboard talk co mam dziś?      # the words, straight to the running character
+piwnica-dashboard talk przypomnij mi o 18:30 o praniu   # she proposes, you click
 piwnica-dashboard talk --here co tam?    # her answer in this terminal (the dashboard may be off)
 piwnica-dashboard talk --memory          # what she keeps and how the memory link is; --forget N drops thing N
 ```
@@ -405,7 +417,7 @@ kliknięcia i omija postać na tapecie (maska holdout).
   Pyta o wątki T3 Code czekające na Ciebie (pytanie, zgoda, plan, błąd, nieobejrzany koniec), o terminy z Vikunji
   i o to, które zadanie dać agentowi, kiedy i jakim modelem: Sonnet 5.6, a Opus 5.6 przy trudnym (ocena krótkim
   `claude -p` na Sonnecie). O wybranej porze sama odpala wątek T3 w nowym worktree. Przy prawie zużytym limicie
-  tygodnia pyta jeszcze raz. Do Vikunji nic nie pisze. `piwnica-dashboard wise-one` pokazuje, o co by zapytała.
+  tygodnia pyta jeszcze raz. Samo pytanie nic do Vikunji nie pisze. `piwnica-dashboard wise-one` pokazuje, o co by zapytała.
   Widzi, co teraz robisz: najpierw pyta o projekt, którego wątek T3 otwierałeś ostatnio, i jednym zdaniem mówi,
   co zauważyła (gra, ten projekt, liczba pracujących wątków albo nazwa programu na wierzchu, nigdy tytuł okna).
   Wyłącza to `context = false`.
@@ -423,6 +435,13 @@ kliknięcia i omija postać na tapecie (maska holdout).
   pokazuje pamięć. `link_url` łączy jej pamięć z serwerem: przed odpowiedzią pobiera lekcje, streszczenia i
   ostatnie rozmowy spoza pulpitu, po odpowiedzi dosyła wymianę (tylko właściciel, tylko https; trasa w
   `docs/CONTRACT.md`).
+- **Akcje z potwierdzeniem (`talk_actions`):** poproszona, proponuje przypomnienie o porze, nowe zadanie w Vikunji
+  albo wątek T3 Code z polecenia. Dymek pokazuje słowami dashboardu, co dokładnie się stanie, i dzieje się to
+  dopiero po kliknięciu „Tak” (długie polecenie trzeba najpierw przewinąć do końca). „Nie”, trzy minuty ciszy albo
+  następne zdanie kasują propozycję. Każda propozycja, decyzja i wynik zostają w `wise-one-actions.jsonl`.
+  Przypomnienie przetrwa restart, pokazuje się także w ciszy nocnej i czeka na kliknięcie; odwołuje je
+  `wise-one --cancel <id>`. Zadanie bez pasującego projektu trafia do `task_project`, a token musi mieć prawo
+  tworzenia zadań. `talk_actions = []` zostawia samą rozmowę.
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.
   Miejsce, które dotyka postaci, wychodzi poza ekran albo nachodzi na inny panel, jest pomijane.
 - **Licencja:** MIT tylko dla kodu. Postać **Wise One** (imię, wizerunek, grafiki, model Live2D) jest chroniona,

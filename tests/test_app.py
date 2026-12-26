@@ -102,6 +102,20 @@ class TestWiseOneDriver(unittest.TestCase):
         d.on_answer(q['id'], 'ok')
         self.assertEqual((m.unasked, len(self.spawned)), (2, 1))  # closed by the click and by the tick after it
 
+    def test_a_proposal_shows_and_its_click_does_it(self):
+        d, m = self.d, self.d.mascot
+        self.wise.talker = lambda text, now: {'text': 'Przypomnieć?', 'mood': 'happy', 'error': None,
+                                              'action': {'kind': 'remind', 'text': 'pranie', 'at': '+1h'}}
+        self.wise.said('przypomnij mi za godzinę o praniu')
+        self.jobs.pop()()
+        d.tick()
+        q = self.wise.step()
+        self.assertIn('pranie', q['plan'])
+        self.assertEqual(self.wise.st['reminders'], [])
+        d.on_answer(q['id'], 'yes')
+        self.assertEqual([r['text'] for r in self.wise.st['reminders']], ['pranie'])
+        self.assertIn('Zapisane', m.asked[-1][1])
+
     def test_said_while_she_is_hidden_is_answered_when_she_is_back(self):
         d, m = self.d, self.d.mascot
         m.paused = True
