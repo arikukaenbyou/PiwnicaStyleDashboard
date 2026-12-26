@@ -6,6 +6,7 @@ Genesis conversation history), and is not saved as a session. Without `claude`, 
 answer is the default: Sonnet, ready, "bez oceny".
 """
 import json
+import os
 import shutil
 import subprocess
 
@@ -61,9 +62,16 @@ def parse(stdout):
     return {'ready': bool(out.get('ready', True)), 'model': out['model'], 'reason': str(out.get('reason') or '')[:160]}
 
 
+def program(name, home='~'):
+    """Where a command is, or None. ~/.local/bin counts too: a dashboard started as a systemd user unit gets a PATH
+    without it, and `claude` and `t3` install themselves there."""
+    name = os.path.expanduser(name)
+    return shutil.which(name) or shutil.which(name, path=os.path.join(os.path.expanduser(home), '.local', 'bin'))
+
+
 def triage(task, claude='claude', model='claude-sonnet-5-6', timeout=180, run=subprocess.run, cwd=None):
     """{'ready', 'model': 'sonnet' | 'opus', 'reason', 'error'} for a candidate from collect.vikunja."""
-    exe = shutil.which(claude) if not claude.startswith('/') else claude
+    exe = program(claude)
     if not exe:
         return dict(DEFAULT, error='claude not found')
     prompt = PROMPT.format(repo=task.get('repo') or '?', title=task.get('title') or '?',

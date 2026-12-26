@@ -30,6 +30,7 @@ import time
 from . import actions, context
 from .collect.afterlife import iso
 from .private import append, held as _held, state_dir as _state, write as _write
+from .triage import program
 from .when import fmt_when
 from .wise_one import in_thread, limit_pct, named
 
@@ -610,7 +611,7 @@ class Talker:
             path = self.system_file(tools, shared.get('persona') or '', kinds)
             msg = prompt(said, now, self.facts(now), self.memory.notes(), recent, shared.get('lessons') or (),
                          shared.get('summaries') or ())
-            r = ask(msg, path, claude=self.sec.get('claude', 'claude'), model=model,
+            r = ask(msg, path, claude=program(self.sec.get('claude', 'claude')) or 'claude', model=model,
                     effort=self.sec.get('talk_effort', 'low'), tools=tools,
                     timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=os.path.dirname(path),
                     kinds=kinds)

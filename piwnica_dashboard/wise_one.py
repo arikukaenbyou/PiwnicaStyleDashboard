@@ -176,7 +176,7 @@ def thread_id(stdout):
 
 def launch(task, spec, reason, t3='t3', run=subprocess.run):
     """Starts the T3 Code thread for a task or an order. {'thread': id} or {'error': why}."""
-    exe = shutil.which(t3) if not t3.startswith('/') else t3
+    exe = triage_mod.program(t3)
     if not exe:
         return {'error': 't3 not found'}
     if not task.get('path') or not os.path.isdir(task['path']):

@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 
 from piwnica_dashboard import triage
@@ -43,6 +45,17 @@ class TestTriage(unittest.TestCase):
         self.assertIn('Przycisk odśwież', seen['prompt'])
         self.assertIn('{jak inne}', seen['prompt'])  # braces in a description are text, not a template
         self.assertEqual(seen['kw']['stdin'], subprocess.DEVNULL)
+
+    def test_a_program_in_local_bin_is_found_without_it_in_path(self):
+        with tempfile.TemporaryDirectory() as home:
+            exe = os.path.join(home, '.local', 'bin', 'no-such-tool-xyz')
+            os.makedirs(os.path.dirname(exe))
+            with open(exe, 'w') as f:
+                f.write('#!/bin/sh\n')
+            self.assertIsNone(triage.program('no-such-tool-xyz', home=home))  # not executable
+            os.chmod(exe, 0o755)
+            self.assertEqual(triage.program('no-such-tool-xyz', home=home), exe)
+        self.assertEqual(triage.program('/bin/sh'), '/bin/sh')
 
     def test_falls_back_to_sonnet_on_any_trouble(self):
         def boom(cmd, **kw):
