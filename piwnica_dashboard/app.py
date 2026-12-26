@@ -19,11 +19,12 @@ import gi
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import __version__, health  # noqa: E402
 from . import config as config_mod  # noqa: E402
 from .anvil import AnvilWatch  # noqa: E402
+from .collect.t3code import app_link  # noqa: E402
 from .collector import Collector  # noqa: E402
 from .context import active_prop  # noqa: E402
 from .games import game_running  # noqa: E402
@@ -343,7 +344,8 @@ class WiseOneDriver:
         stays = False
         for kind, arg in self.wise.answer(qid, choice):
             if kind == 'open' and arg:
-                self.spawn(['xdg-open', arg], f'cannot open {arg}')
+                link = app_link(arg, Gio.AppInfo.get_default_for_uri_scheme)
+                self.spawn(['xdg-open', link], f'cannot open {link}')
             elif kind == 'talk':  # "Odpowiedz": her answer stays in sight, the box to write in opens under it
                 stays = True
                 self.spawn([sys.executable, '-m', 'piwnica_dashboard',

@@ -18,7 +18,9 @@ from .afterlife import iso as iso_ts
 from .poll import Poller
 
 DEFAULT_HOME = '~/.t3'
-LINK = 'https://app.t3.codes/threads/{env}/{thread}'
+WEB = 'https://app.t3.codes/threads/'
+LINK = WEB + '{env}/{thread}'
+APP_SCHEME = 't3code'
 # what the owner is asked about, most urgent first
 KINDS = ('question', 'plan', 'failed', 'finished')
 HERE_MIN = 30  # a thread opened longer ago says nothing about what the owner does now
@@ -91,6 +93,14 @@ def in_hand(rows, now):
         if at > seen and r.get('project'):
             here, seen = {'project': r['project'], 'path': r.get('workspace_root') or ''}, at
     return here, working
+
+
+def app_link(link, has_app):
+    """The same thread in the desktop app when `has_app(scheme)` says one opens such links: xdg-open hands the
+    https address to the browser. Without the app, and for any other link, `link` as it is."""
+    if link.startswith(WEB) and has_app(APP_SCHEME):
+        return f'{APP_SCHEME}://threads/{link[len(WEB):]}'
+    return link
 
 
 def waiting(home=DEFAULT_HOME, now=None, max_age_days=7, connect=sqlite3.connect):
