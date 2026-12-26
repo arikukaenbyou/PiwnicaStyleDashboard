@@ -56,6 +56,11 @@ window.bubble = (() => {
   const B = Object.assign({ x: null, y: 8, w: 560 }, C.bubble || {});
   let cur = null;
   el.addEventListener('animationend', () => report());  // the pop-in scales it: measure it again at full size
+  // a long answer scrolls with the wheel; done by hand: this window gets the wheel but WebKit does not scroll with it
+  el.querySelector('.text').addEventListener('wheel', (e) => {
+    e.currentTarget.scrollTop += Math.sign(e.deltaY) * 60;
+    e.preventDefault();
+  }, { passive: false });
   const report = () => {
     if (!cur) return say('bubble:0,0,0,0');
     const r = el.getBoundingClientRect();
@@ -70,6 +75,7 @@ window.bubble = (() => {
       el.classList.toggle('wait', !!q.wait);
       el.querySelector('.head').textContent = q.head || '';
       el.querySelector('.text').textContent = q.text || '';
+      el.querySelector('.text').scrollTop = 0;
       const box = el.querySelector('.choices');
       box.replaceChildren(...(q.choices || []).map(([id, label]) => {
         const b = document.createElement('button');

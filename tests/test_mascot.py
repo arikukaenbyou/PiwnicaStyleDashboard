@@ -315,7 +315,9 @@ class TestBubble(unittest.TestCase):
             page = f.read()
         for needle in ('window.bubble', "say('bubble:0,0,0,0')", 'answer:${JSON.stringify([q.id, id])}', 'notice()',
                        "el.dataset.kind = q.kind || ''", "el.classList.toggle('wait', !!q.wait)",
-                       '#bubble[data-kind="talk"] .head'):
+                       '#bubble[data-kind="talk"] .head',
+                       # a long answer: its height is capped and the wheel scrolls it (WebKit does not by itself here)
+                       'max-height: 164px; overflow-y: auto', "addEventListener('wheel'", 'scrollTop = 0'):
             self.assertIn(needle, page)
 
 
