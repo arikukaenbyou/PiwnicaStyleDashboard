@@ -436,7 +436,7 @@ def cmd_phone(args, cfg):
 
 
 def cmd_wise_one(args, cfg):
-    """What Wise One would ask about, the triage verdicts and the scheduled starts; --ask-test, --cancel, --triage."""
+    """What Wise One would ask about, the triage verdicts, the lights she may switch and the scheduled starts; --ask-test, --cancel, --triage."""
     import time
 
     from . import wise_one
@@ -477,6 +477,13 @@ def cmd_wise_one(args, cfg):
             verdict = (f'{v["model"]}{"" if v.get("ready", True) else ", not ready"}: {v.get("reason") or ""}'
                        if v else 'not judged yet (--triage)')
             print(f'  task #{c["id"]:<5} {c["repo"][:20]:<20} {c["title"][:50]}\n               -> {verdict}')
+    if w.lights is None:
+        print('Home Assistant: off ([wise_one] ha_url)')
+    else:
+        w.lights.look()
+        print(f'Home Assistant: {len(w.lights.items)} lights' + (f' ({w.lights.error})' if w.lights.error else ''))
+        for x in w.lights.items:
+            print(f'  {x["id"]:<28} {x["state"] or "unavailable":<12} {x["name"]}' + (f' ({x["area"]})' if x['area'] else ''))
     for s in w.st['scheduled']:
         print(f'scheduled {s["id"]} {wise_one.fmt_when(s["at"], now)} on {s["model"]}: {s["title"][:60]}')
     for m in sorted(w.st['reminders'], key=lambda m: m['at']):

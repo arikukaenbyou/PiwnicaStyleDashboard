@@ -16,9 +16,10 @@ in the bubble while talk.py asks `claude -p` in a thread, and is replaced by her
 owner's own doing, so it shows at once: in the quiet hours, during a game, in front of a question.
 
 Asked to do something, she proposes it under her answer (actions.py): a reminder, a task for Vikunja, a
-thread for an order. "Tak" is the only way it gets done; "Nie", three minutes of silence or the next sentence
-let it go. A thread for an order is a start like the others (_schedule, _start_due, launch), and a reminder
-shows at its time whatever goes on -- the quiet hours, a game -- and stays until it is clicked.
+thread for an order, a light of the home on or off (collect/home.py). "Tak" is the only way it gets done;
+"Nie", three minutes of silence or the next sentence let it go. A thread for an order is a start like the
+others (_schedule, _start_due, launch), and a reminder shows at its time whatever goes on -- the quiet
+hours, a game -- and stays until it is clicked.
 
 State (snoozes, answers, triage verdicts, scheduled starts, reminders) lives in
 $XDG_STATE_HOME/piwnica-dashboard/wise-one.json, so a restart forgets nothing.
@@ -33,7 +34,7 @@ import time
 
 from . import actions, context
 from . import triage as triage_mod
-from .collect import vikunja
+from .collect import home, vikunja
 from .when import at_clock, fmt_when, slot_time
 
 FOREVER = 4102444800  # 2100-01-01: "do not ask about this again" (until its signature changes)
@@ -201,7 +202,7 @@ class WiseOne:
     """Decides what Wise One asks next and what an answer does."""
 
     def __init__(self, sec, path=None, clock=time.time, log=print, spawn=in_thread, triager=None, launcher=None,
-                 front=context.front_app, talker=None, tasker=None, journal=None):
+                 front=context.front_app, talker=None, tasker=None, journal=None, lights=None):
         self.sec = sec or {}
         self.path = path or state_path()
         self.clock, self.log, self.spawn = clock, log, spawn
@@ -212,6 +213,7 @@ class WiseOne:
         self.tasker = tasker or (lambda a: vikunja.create_task(
             self.sec.get('vikunja_url'), vikunja.read_token(self.sec.get('token_file')), a['project_id'], a['text'],
             '\n'.join(x for x in (a['more'], f'Dodane przez Wise One z pulpitu, {time.strftime("%Y-%m-%d %H:%M")}.') if x)))
+        self.lights = lights or home.Lights.from_config(self.sec)  # None = no Home Assistant
         self.journal = journal or actions.Journal(os.path.join(os.path.dirname(self.path), 'wise-one-actions.jsonl'))
         self.talking = None  # what the owner said, while the answer is on its way
         self.heard = []  # said meanwhile, oldest first
@@ -588,6 +590,8 @@ class WiseOne:
 
         def work():
             try:
+                if self.lights and 'light' in self._wanted():
+                    self.lights.look()  # here, without the lock: Home Assistant may take its time
                 r = self.talker(text, now)
             except Exception as e:  # noqa: BLE001 -- a broken answer must not stop the questions
                 r = {'text': None, 'error': f'{type(e).__name__}: {e}'[:160]}
@@ -637,11 +641,16 @@ class WiseOne:
     def _projects(self):
         return (self.vik or {}).get('projects') or {}
 
+    def _wanted(self):
+        return [k for k in actions.KINDS if k in (self.sec.get('talk_actions', actions.KINDS) or ())]
+
     def can(self):
         """The kinds of action she may propose right now: [wise_one] talk_actions, a task only once the names
-        of Vikunja's projects are known, a thread only with a repo to start it in."""
-        on = [k for k in actions.KINDS if k in (self.sec.get('talk_actions', actions.KINDS) or ())]
-        return [k for k in on if k == 'remind' or (self._projects() if k == 'task' else self._repos())]
+        of Vikunja's projects are known, a thread only with a repo to start it in, a light only while Home
+        Assistant says which there are."""
+        there = {'remind': lambda: True, 'task': self._projects, 'thread': self._repos,
+                 'light': lambda: self.lights and self.lights.items}
+        return [k for k in self._wanted() if there[k]()]
 
     def choices(self, now):
         """What the model needs for a proposal: the names it may use, and what became of the last ones."""
@@ -650,6 +659,11 @@ class WiseOne:
             out.append('Projekty w Vikunji: ' + ', '.join(list(self._projects())[:60]) + '.')
         if 'thread' in on:
             out.append('Repozytoria na tym komputerze: ' + ', '.join(list(self._repos())[:60]) + '.')
+        if 'light' in on:
+            out.append('Światła w domu (Home Assistant), identyfikator i nazwa z pokojem:')
+            out += [f'- {x["id"]}: {actions.light_name(x)}, {actions.STATES[x["state"]]}' for x in self.lights.items]
+        elif self.lights and self.lights.error and 'light' in self._wanted():
+            out.append(f'Światła w domu (Home Assistant): brak danych, {self.lights.error}. Teraz ich nie przełączysz.')
         return out + actions.lines(self.journal, now)
 
     def _trace(self, what, aid, now, **fields):
@@ -672,12 +686,12 @@ class WiseOne:
         note, a, why, aid = r.get('note'), None, None, f'{int(now)}-{self.seq + 1}'
         if r.get('action'):
             a, why = actions.check(r['action'], now, self.can(), self._projects(), self._repos(),
-                                   self.sec.get('task_project', 'Inbox'))
+                                   self.sec.get('task_project', 'Inbox'), self.lights.items if self.lights else ())
             if why:
                 self._trace('refused', aid, now, kind=str(r['action'].get('kind'))[:20], why=why,
                             text=actions.clean(r['action'].get('text'), actions.TEXT_MAX))
         if a and not self._trace('proposed', aid, now, kind=a['kind'], text=a['text'],
-                                 **{k: a[k] for k in ('more', 'project', 'repo', 'model') if a.get(k)},
+                                 **{k: a[k] for k in ('more', 'project', 'repo', 'model', 'light', 'state') if a.get(k)},
                                  **({'due': a['at']} if 'at' in a else {})):
             a, why = None, 'nie mogę zapisać dziennika'
         if why:
@@ -708,7 +722,8 @@ class WiseOne:
             self._offer(q['said'], q['text'], dict(a, model=choice[6:]), aid, now, note=q.get('note'))
         elif choice == 'yes':
             if self._trace('yes', aid, now, kind=a['kind'], text=a['text'], **({'model': a['model']} if 'model' in a else {})):
-                {'remind': self._do_remind, 'task': self._do_task, 'thread': self._do_thread}[a['kind']](a, aid, now)
+                {'remind': self._do_remind, 'task': self._do_task, 'thread': self._do_thread,
+                 'light': self._do_light}[a['kind']](a, aid, now)
             else:
                 self._told(a['kind'], 'Nie zrobiłam tego: nie mogę zapisać dziennika.', now, ok=False)
         else:
@@ -767,6 +782,28 @@ class WiseOne:
                                  + (' Zadanie mogło jednak powstać: sprawdź w Vikunji, zanim dodasz je drugi raz.'
                                     if r.get('unsure') else ''), error=r.get('error'))
             self.log(f'piwnica-dashboard: wise one task: {"#" + str(r["id"]) if r.get("id") else r.get("error")}')
+            if self.on_change:
+                self.on_change()
+
+        self.spawn(work)
+
+    def _do_light(self, a, aid, now):
+        on = a['state'] == 'on'
+        self._wait_for(aid, 'light', 'Zapalam…' if on else 'Gaszę…', now)
+
+        def work():
+            try:
+                r = self.lights.turn(a['light'], on)
+            except Exception as e:  # noqa: BLE001 -- the order may have gone out before it broke
+                r = {'error': f'{type(e).__name__}: {e}'[:120], 'sent': True}
+            with self.lock:
+                self.reload_if_changed()
+                if r.get('ok'):
+                    self._finish(aid, 'light', True, f'{"Zapalone" if on else "Zgaszone"}: {a["text"]}.')
+                else:
+                    self._finish(aid, 'light', False, f'Nie udało się {"zapalić" if on else "zgasić"} „{a["text"]}”: {r["error"]}.'
+                                 + (' Polecenie mogło jednak dojść.' if r.get('sent') else ''), error=r['error'])
+            self.log(f'piwnica-dashboard: wise one light {a["light"]} {a["state"]}: {r.get("error") or "ok"}')
             if self.on_change:
                 self.on_change()
 

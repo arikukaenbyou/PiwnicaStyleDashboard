@@ -50,7 +50,8 @@ DEFAULTS = {
                  'propose_every_h': 3, 'skip_task_h': 24, 'context': True,
                  'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
-                 'talk_daily': 200, 'talk_actions': ['remind', 'task', 'thread'], 'task_project': 'Inbox', 'moods': {},
+                 'talk_daily': 200, 'talk_actions': ['remind', 'task', 'thread', 'light'], 'task_project': 'Inbox', 'moods': {},
+                 'ha_url': '', 'ha_token_file': '~/.config/piwnica-dashboard/home-assistant.token',
                  'voice': False, 'voice_url': '', 'voice_command': [], 'voice_model': 'tts', 'voice_name': '',
                  'voice_volume': 0.8, 'voice_rate': 24000,
                  'voice_asks': True, 'voice_player': [], 'voice_idle_min': 10,
@@ -353,12 +354,18 @@ talk_history = 8
 talk_show_min = 3
 talk_daily = 200
 # What she may propose to do when you ask for it: "remind" (a reminder in the bubble at a time you name), "task" (a
-# new Vikunja task), "thread" (a T3 Code thread for an order, in a new worktree of a repo in repos_dir). The bubble
-# says exactly what would happen, and it happens only after you click "Tak"; every step is kept in
-# ~/.local/state/piwnica-dashboard/wise-one-actions.jsonl. [] = she only talks.
-talk_actions = ["remind", "task", "thread"]
+# new Vikunja task), "thread" (a T3 Code thread for an order, in a new worktree of a repo in repos_dir), "light" (one
+# light of the home on or off, needs ha_url below). The bubble says exactly what would happen, and it happens only
+# after you click "Tak"; every step is kept in ~/.local/state/piwnica-dashboard/wise-one-actions.jsonl. [] = she
+# only talks.
+talk_actions = ["remind", "task", "thread", "light"]
 # The Vikunja project for a new task that fits none of the others.
 task_project = "Inbox"
+# The lights of your home: the address of Home Assistant and a file (chmod 600) with a long-lived access token (your
+# profile there > Security). Asked only when you write to her, for the names, rooms and states of the lights; they
+# are then part of what she is told. Only entities called light.* are ever switched. "" = off.
+ha_url = ""
+ha_token_file = "~/.config/piwnica-dashboard/home-assistant.token"
 # Her answers read aloud by a speech server: one with OpenAI's POST /v1/audio/speech (streamed PCM or a WAV), at
 # "http://127.0.0.1:8080" or on a Unix socket, "unix:/path/to/socket". It gets the words of her answers, so keep it
 # on this computer. voice = false silences her at once, without a restart; she is also silent in quiet_hours and

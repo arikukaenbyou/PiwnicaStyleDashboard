@@ -1,8 +1,8 @@
 """What Wise One may do when the owner asks her to: a reminder at a time, a task for Vikunja, a T3 Code
-thread for an order. An answer of the model behind her (talk.py) only carries a proposal; check() makes it
-one this dashboard can do or says why not, details() says under her answer exactly what a click would do,
-and wise_one.py does it after the owner clicked "Tak" -- never before, and never on words alone: the model
-may have read a web page, so nothing in a proposal is trusted.
+thread for an order, a light of the home on or off. An answer of the model behind her (talk.py) only carries
+a proposal; check() makes it one this dashboard can do or says why not, details() says under her answer
+exactly what a click would do, and wise_one.py does it after the owner clicked "Tak" -- never before, and
+never on words alone: the model may have read a web page, so nothing in a proposal is trusted.
 
 Pure logic, no GTK. Every proposal, what the owner said to it and what came of it is a line in
 $XDG_STATE_HOME/piwnica-dashboard/wise-one-actions.jsonl (0600): {"at", "id", "what", "kind", "text", …}.
@@ -15,8 +15,9 @@ import time
 from .private import append, held, state_dir, write
 from .when import fmt_when, read_time
 
-KINDS = ('remind', 'task', 'thread')
-NAMES = {'remind': 'Przypomnienie', 'task': 'Zadanie w Vikunji', 'thread': 'Wątek w T3 Code'}
+KINDS = ('remind', 'task', 'thread', 'light')
+NAMES = {'remind': 'Przypomnienie', 'task': 'Zadanie w Vikunji', 'thread': 'Wątek w T3 Code', 'light': 'Światło'}
+STATES = {'on': 'zapalone', 'off': 'zgaszone', None: 'niedostępne'}  # of a light (collect/home.py)
 MODELS = ('sonnet', 'opus')
 TEXT_MAX = 200  # characters of what a reminder says, of a title
 MORE_MAX = 1500  # characters of a task's description, of a thread's order
@@ -49,6 +50,10 @@ FIELDS = {
     'thread': '  - kind "thread" to wątek agenta kodującego w T3 Code. text: krótki tytuł; more: pełne polecenie dla agenta, '
               'zrozumiałe bez tej rozmowy; repo: nazwa jednego z repozytoriów z danych; model: "sonnet", a "opus" przy '
               'trudnej pracy albo gdy właściciel o niego prosi; at: tylko gdy ma ruszyć później, zapis jak w "remind".\n',
+    'light': '  - kind "light" to jedno światło w domu, zapalone albo zgaszone od razu. light: jego identyfikator z listy '
+             'świateł w danych, przepisany dokładnie; state: "on" albo "off"; text: nazwa światła. Dopasuj nazwę i '
+             'pokój; gdy żadne nie pasuje albo pasuje kilka, powiedz, jakie światła tam widzisz, i dopytaj. '
+             'Innych urządzeń, jasności, barwy ani kilku świateł naraz nie umiesz.\n',
 }
 
 
@@ -61,7 +66,8 @@ def schema(kinds):
     text = {'type': 'string'}
     return {'type': 'object', 'required': ['kind', 'text'], 'additionalProperties': False,
             'properties': {'kind': {'type': 'string', 'enum': list(kinds)}, 'text': text, 'more': text, 'at': text,
-                           'project': text, 'repo': text, 'model': {'type': 'string', 'enum': list(MODELS)}}}
+                           'project': text, 'repo': text, 'model': {'type': 'string', 'enum': list(MODELS)},
+                           'light': text, 'state': {'type': 'string', 'enum': ['on', 'off']}}}
 
 
 def rule(kinds):
@@ -87,15 +93,18 @@ def _named(name, known):
     return next((k for k in known if str(k).lower() == want), None) if want else None
 
 
-def check(raw, now, kinds=KINDS, projects=None, repos=None, inbox=''):
+def check(raw, now, kinds=KINDS, projects=None, repos=None, inbox='', lights=()):
     """(proposal, None) for an action this dashboard can do as described, else (None, why). `projects`:
-    {name: id}, `repos`: {name: path}, `inbox`: the project for a task that names none of them. All it
-    returns is made here: a field the kind does not have, a path or an id of the model's never gets through."""
+    {name: id}, `repos`: {name: path}, `inbox`: the project for a task that names none of them,
+    `lights`: those of collect/home.py. All it returns is made here: a field the kind does not have, a path or
+    an id of the model's never gets through."""
     if not isinstance(raw, dict) or raw.get('kind') not in KINDS:
         return None, 'nie wiem, co miałoby się stać'
     kind = raw['kind']
     if kind not in kinds:
         return None, f'{NAMES[kind].lower()}: to jest tu wyłączone'
+    if kind == 'light':
+        return _check_light(raw, lights)
     out = {'kind': kind, 'text': clean(raw.get('text'), TEXT_MAX)}
     if not out['text']:
         return None, 'brakuje treści'
@@ -125,6 +134,25 @@ def check(raw, now, kinds=KINDS, projects=None, repos=None, inbox=''):
     return out, None
 
 
+def light_name(x):
+    """'Kuchnia LED (Kuchnia)': a light as Home Assistant calls it, with its room."""
+    area = clean(x['area'], 60)
+    return clean(x['name'], 80) + (f' ({area})' if area else '')
+
+
+def _check_light(raw, lights):
+    """Only a light on the list, by its id; what it is called is Home Assistant's word, not the model's."""
+    said = clean(raw.get('light'), 80)
+    x = next((x for x in lights if x['id'] == said), None)
+    if x is None:
+        return None, f'nie znam światła „{said or clean(raw.get("text"), 80)}”'
+    if raw.get('state') not in ('on', 'off'):
+        return None, 'nie wiem, czy zapalić, czy zgasić'
+    if x['state'] is None:
+        return None, f'„{light_name(x)}” jest teraz niedostępne w Home Assistant'
+    return {'kind': 'light', 'text': light_name(x), 'light': x['id'], 'state': raw['state']}, None
+
+
 def details(a, now, label='', warn=''):
     """What a click on "Tak" does, in the dashboard's own words: all of what will be kept, sent or started.
     `label`: the model's name for a thread, `warn`: what the owner should know before (the week's limit)."""
@@ -133,6 +161,8 @@ def details(a, now, label='', warn=''):
     if a['kind'] == 'task':
         return (f'Nowe zadanie w Vikunji, projekt „{a["project"]}”:\n{a["text"]}' + (f'\nOpis: {a["more"]}' if a['more'] else '')
                 + '\n(z dopiskiem, że dodała je Wise One z pulpitu)')
+    if a['kind'] == 'light':
+        return f'{"Zapalenie" if a["state"] == "on" else "Zgaszenie"} światła przez Home Assistant:\n{a["text"]}, {a["light"]}'
     start = f'start {when_exactly(a["at"], now)}' if a.get('at') and a['at'] > now else 'od razu'
     return (f'Wątek w T3 Code, repo „{a["repo"]}”, {label or a["model"]}, {start}:\n{a["text"]}'
             + (f'\nPolecenie: {a["more"]}' if a['more'] != a['text'] else '')
@@ -208,5 +238,6 @@ def lines(journal, now):
     out = []
     for d, what in journal.last(now):
         due = f' ({fmt_when(d["due"], now)})' if isinstance(d.get('due'), (int, float)) else ''
-        out.append(f'- {NAMES.get(d.get("kind"), "Coś")} „{clean(d.get("text"), 120)}”{due}: {WORDS.get(what, what)}')
+        do = {'on': ', zapalenie', 'off': ', zgaszenie'}.get(d.get('state'), '') if d.get('kind') == 'light' else ''
+        out.append(f'- {NAMES.get(d.get("kind"), "Coś")}{do} „{clean(d.get("text"), 120)}”{due}: {WORDS.get(what, what)}')
     return ['Twoje ostatnie propozycje i co się z nimi stało:'] + out if out else []
