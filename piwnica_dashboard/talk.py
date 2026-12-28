@@ -30,8 +30,9 @@ import subprocess
 import threading
 import time
 
-from . import actions, context
+from . import actions, config as config_mod, context
 from .collect.afterlife import iso
+from .collect.claude import resolve_antigravity_cli
 from .private import append, held as _held, state_dir as _state, write as _write
 from .triage import program
 from .when import fmt_when
@@ -294,13 +295,16 @@ def facts(wise, now, panels=None):
     `wise` is the WiseOne that app.py feeds; the X server is asked once, for the program in front."""
     with wise.lock:
         t3, vik, limits, game = wise.t3 or {}, wise.vik or {}, list(wise.limits or ()), wise.game
+        watching = bool(getattr(wise, 'watching', False))
         starts = [(dict(s), wise.models[s['model']]['label']) for s in wise.st['scheduled']]
         reminders = sorted((dict(r) for r in wise.st['reminders']), key=lambda r: r['at'])
     t = time.localtime(now)
     out = [f'Teraz: {DAYS[t.tm_wday]} {t.tm_mday}.{t.tm_mon:02d}.{t.tm_year}, godzina {t.tm_hour}:{t.tm_min:02d}.']
-    app = None if game or wise.front is None else wise.front()
+    app = None if game or watching or wise.front is None else wise.front()
     if game:
         out.append('Właściciel właśnie gra.')
+    elif watching:
+        out.append('Właściciel właśnie coś ogląda.')
     elif app:
         out.append(f'Program, który ma na wierzchu: {_s(app, 40)}.')
     if t3.get('error'):
@@ -473,6 +477,92 @@ def cut(text, n):
     return text if len(text) <= n else text[:n - 1].rstrip() + '…'
 
 
+AGY_DENY = (
+    'command(*)', 'write_file(*)', 'read_file(*)', 'mcp(*)',
+    'execute_url(*)', 'download_url(*)',
+)
+
+
+def is_agy(model):
+    """True when the model runs through the local Antigravity CLI (`agy`) instead of `claude -p`."""
+    s = str(model or '').strip().lower()
+    return s.startswith(('gemini-', 'agy:'))
+
+
+def agy_model(model):
+    s = str(model or '').strip()
+    return s[4:].strip() if s.lower().startswith('agy:') else s
+
+
+def agy_settings(tools=()):
+    """Session-only settings JSON for `agy --settings`: deny shell, files, MCP and browser; allow read_url
+    only when WebFetch is explicitly enabled in talk_tools."""
+    deny = list(AGY_DENY)
+    allow = []
+    if 'WebFetch' in tools:
+        allow.append('read_url(*)')
+    else:
+        deny.append('read_url(*)')
+    perms = {'deny': deny, **({'allow': allow} if allow else {})}
+    return json.dumps({
+        'toolPermission': 'strict',
+        'allowNonWorkspaceAccess': False,
+        'disableSlashCommands': True,
+        'permissions': perms,
+    }, separators=(',', ':'))
+
+
+def agy_command(agy, model, effort='low', tools=(), kinds=(), shape=None, timeout=90):
+    """`agy` in headless stream-json mode: prompt arrives on stdin (never argv), tools locked down."""
+    slug = agy_model(model)
+    cmd = [agy, '--model', slug, '--disable-slash-commands', '--settings', agy_settings(tools),
+           '--input-format', 'stream-json', '--output-format', 'stream-json',
+           '--json-schema', json.dumps(shape or schema(kinds)),
+           '--print-timeout', f'{max(1, int(timeout))}s']
+    if effort and not re.search(r'-(?:none|low|medium|high|xhigh|max)$', slug):
+        cmd += ['--effort', effort]
+    return cmd
+
+
+AGY_ENV_KEEP = frozenset((
+    'HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'TZ', 'TERM',
+    'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+    'DBUS_SESSION_BUS_ADDRESS', 'DISPLAY', 'XAUTHORITY',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+))
+
+
+def agy_env(env=None):
+    """Minimal environment for `agy`: keeps only login/locale/XDG/DBus/proxy keys, never T3/IDE overrides or secrets."""
+    base = os.environ if env is None else env
+    return {k: v for k, v in base.items() if k in AGY_ENV_KEEP or k.startswith('LC_')}
+
+
+def _fill_answer(v, out, text_max):
+    text = v.get('text')
+    if not isinstance(text, str) or not text.strip():
+        return False
+    out['text'] = cut(text.strip(), text_max)
+    out['mood'] = v['mood'] if isinstance(v.get('mood'), str) and v['mood'] in MOODS else 'neutral'
+    # without structured_output nothing held the model to the schema: a text there is not a list of texts
+    keep, drop = (v.get(k) if isinstance(v.get(k), list) else () for k in ('remember', 'forget'))
+    out['remember'] = [x for x in keep if isinstance(x, str) and x.strip()][:3]
+    out['forget'] = [x for x in drop if isinstance(x, int) and not isinstance(x, bool)][:FORGET_MAX]
+    out['action'] = v['action'] if isinstance(v.get('action'), dict) else None  # as it came: actions.check() reads it
+    out['actions'] = [a for a in v['actions'] if isinstance(a, dict)] if isinstance(v.get('actions'), list) else []
+    return True
+
+
+def _structured(v, fallback_text):
+    if isinstance(v, dict):
+        return v
+    try:
+        parsed = json.loads(fallback_text)
+    except (ValueError, TypeError):
+        parsed = None
+    return parsed if isinstance(parsed, dict) else {'text': fallback_text}
+
+
 def parse(stdout, text_max=TEXT_MAX):
     """The answer in `claude -p --output-format json`: a copy of EMPTY filled in, 'text' None and the CLI's
     own complaint in 'error' when it is not an answer; None when it is not that JSON at all."""
@@ -483,29 +573,44 @@ def parse(stdout, text_max=TEXT_MAX):
     if not isinstance(doc, dict):
         return None
     result = doc['result'].strip() if isinstance(doc.get('result'), str) else ''
-    v = doc.get('structured_output')
-    if not isinstance(v, dict):
-        try:
-            v = json.loads(result)
-        except ValueError:
-            v = None
-        if not isinstance(v, dict):
-            v = {'text': result}  # the model answered in plain words: still an answer
+    v = _structured(doc.get('structured_output'), result)
     out = dict(EMPTY, remember=[], forget=[], ms=doc.get('duration_ms'), cost=doc.get('total_cost_usd'))
-    text = v.get('text')
     failed = doc.get('is_error') or doc.get('subtype') not in (None, 'success')  # e.g. error_max_turns
-    if failed or not isinstance(text, str) or not text.strip():
+    if failed or not _fill_answer(v, out, text_max):
         why = _s(doc['subtype'], 60) if failed and doc.get('subtype') else NO_ANSWER
         out['error'] = _s(result, 160) if result else why
-        return out
-    out['text'] = cut(text.strip(), text_max)
-    out['mood'] = v['mood'] if isinstance(v.get('mood'), str) and v['mood'] in MOODS else 'neutral'
-    # without structured_output nothing held the model to the schema: a text there is not a list of texts
-    keep, drop = (v.get(k) if isinstance(v.get(k), list) else () for k in ('remember', 'forget'))
-    out['remember'] = [x for x in keep if isinstance(x, str) and x.strip()][:3]
-    out['forget'] = [x for x in drop if isinstance(x, int) and not isinstance(x, bool)][:FORGET_MAX]
-    out['action'] = v['action'] if isinstance(v.get('action'), dict) else None  # as it came: actions.check() reads it
-    out['actions'] = [a for a in v['actions'] if isinstance(a, dict)] if isinstance(v.get('actions'), list) else []
+    return out
+
+
+def parse_agy(stdout, text_max=TEXT_MAX):
+    """The answer in `agy --output-format stream-json` (or `json`): a copy of EMPTY filled in, or None."""
+    res = None
+    for line in (stdout or '').splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        if doc.get('event') == 'result' and isinstance(doc.get('result'), dict):
+            res = doc['result']
+        elif 'status' in doc and ('response' in doc or 'structured_output' in doc or 'error' in doc):
+            res = doc
+    if res is None:
+        return None
+    dur = res.get('duration_seconds')
+    ms = round(float(dur) * 1000) if isinstance(dur, (int, float)) and not isinstance(dur, bool) else None
+    out = dict(EMPTY, remember=[], forget=[], ms=ms)
+    response = res['response'].strip() if isinstance(res.get('response'), str) else ''
+    err = res['error'].strip() if isinstance(res.get('error'), str) else ''
+    failed = res.get('status') not in (None, 'SUCCESS') or bool(err)
+    v = _structured(res.get('structured_output'), response)
+    if failed or not _fill_answer(v, out, text_max):
+        why = _s(res.get('status') or NO_ANSWER, 60) if failed else NO_ANSWER
+        out['error'] = _s(err or response, 160) if (err or response) else why
     return out
 
 
@@ -526,6 +631,25 @@ def ask(msg, system_file, claude='claude', model='claude-sonnet-5-6', effort='lo
     # no reason: what the run said on stderr is
     if r is None or (p.returncode != 0 and (r['text'] or r['error'] == NO_ANSWER)):
         return dict(EMPTY, error=f'claude exit {p.returncode}: {(p.stderr or p.stdout or "").strip()[-140:]}')
+    return r
+
+
+def ask_agy(msg, system_text, agy='agy', model='gemini-4-neon-low', effort='low', tools=(), timeout=90,
+            run=subprocess.run, cwd=None, kinds=(), shape=None, text_max=TEXT_MAX, env=None):
+    """One `agy` headless stream-json call for the message: same return shape as ask()."""
+    payload = json.dumps({'event': 'user', 'message': {'content': f'{system_text}\n\n{msg}'}}, ensure_ascii=False) + '\n'
+    try:
+        p = run(agy_command(agy, model, effort, tools, kinds, shape, timeout), input=payload,
+                capture_output=True, text=True, timeout=timeout + 15, cwd=cwd, env=agy_env(env))
+    except FileNotFoundError:
+        return dict(EMPTY, error=f'nie znajduję polecenia {agy}')
+    except subprocess.TimeoutExpired:
+        return dict(EMPTY, error=f'brak odpowiedzi w {timeout:g} s')
+    except (OSError, subprocess.SubprocessError) as e:
+        return dict(EMPTY, error=f'{type(e).__name__}: {e}'[:160])
+    r = parse_agy(p.stdout, text_max)
+    if r is None or (p.returncode != 0 and (r['text'] or r['error'] == NO_ANSWER)):
+        return dict(EMPTY, error=f'agy exit {p.returncode}: {(p.stderr or p.stdout or "").strip()[-140:]}')
     return r
 
 
@@ -553,25 +677,29 @@ def sweep(d):
 
 
 def family(model):
-    """'sonnet' for 'claude-sonnet-5-6': the name the week's limit of a model goes by."""
-    return next((f for f in ('opus', 'sonnet', 'haiku', 'fable') if f in str(model)), str(model))
+    """'sonnet' for 'claude-sonnet-5-6', 'gemini' for 'gemini-4-neon-low': the name a model's week limit goes by."""
+    s = str(model)
+    if 'gemini' in s.lower():
+        return 'gemini'
+    return next((f for f in ('opus', 'sonnet', 'haiku', 'fable') if f in s), s)
 
 
 class Talker:
     """[wise_one] talk_*: one answer at a time. Builds the message from what she knows (facts) and keeps
-    (memory), asks `claude -p` and writes the exchange down."""
+    (memory), asks `claude -p` (or `agy` for gemini-* models) and writes the exchange down."""
 
     def __init__(self, sec, facts=None, week=None, memory=None, run=None, clock=time.time, log=print,
-                 env=os.environ, link=None, spawn=in_thread, kinds=lambda: (), tag=''):
+                 env=os.environ, link=None, spawn=in_thread, kinds=lambda: (), tag='', config_path=None):
         self.sec = sec or {}
         self.facts = facts or (lambda now: [])  # what she knows right now, as lines
-        self.week = week or (lambda fam: None)  # % of the week's Claude limit used for a model family
+        self.week = week or (lambda fam: None)  # % of the week's limit used for a model family
         self.memory = memory or Memory(log_path(env), notes_path(env))
         self.run, self.clock, self.log, self.env = run or subprocess.run, clock, log, env
         self.kinds = kinds  # the kinds of action she may propose right now (actions.KINDS); none = she only talks
         self.link = link  # memory_link.MemoryLink: her memory is shared with a server; None = it stays here
         self.tag = tag  # tells the system prompts of two talkers in one process apart
         self.spawn = spawn  # runs the sending to that server, off the answer's way
+        self.config_path = config_path  # when set, talk_model / talk_fallback reload on the next sentence
         if link is not None:
             link.begin(self.memory)
         self.system_text = None
@@ -588,10 +716,17 @@ class Talker:
         return cls(sec, facts=lambda now: facts(wise, now, panels()) + (wise.choices(now) if kinds() else []),
                    week=lambda fam: limit_pct(wise.limits, fam), kinds=kinds, **kw)
 
+    def _live(self, key, default):
+        val = self.sec.get(key, default)
+        if self.config_path:
+            return config_mod.read_value(self.config_path, 'wise_one', key, val)
+        return val
+
     def model(self, asked=None):
         """The model asked for or talk_model, or the lighter talk_fallback once the week's limit for it is at
         limit_gate."""
-        model, spare = asked or self.sec.get('talk_model', 'claude-sonnet-5-6'), self.sec.get('talk_fallback', 'claude-haiku-5-5')
+        model = asked or self._live('talk_model', 'claude-sonnet-5-6')
+        spare = self._live('talk_fallback', 'claude-haiku-5-5')
         pct = self.week(family(model))
         return spare if spare and pct is not None and pct >= float(self.sec.get('limit_gate', 90)) else model
 
@@ -644,13 +779,27 @@ class Talker:
             recent = [dict(e, where=e.get('where') or 'na pulpicie') for e in recent]
         notes = self.memory.notes()
         try:
-            path = self.system_file(tools, shared.get('persona') or '', kinds, place and place.rules)
             msg = prompt(said, now, self.facts(now) + (place.knows if place else []), notes, recent, shared.get('lessons') or (),
                          shared.get('summaries') or ())
-            r = ask(msg, path, claude=program(self.sec.get('claude', 'claude')) or 'claude', model=model,
-                    effort=self.sec.get('talk_effort', 'low'), tools=tools,
-                    timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=os.path.dirname(path),
-                    kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX)
+            if is_agy(model):
+                sys_text = system(persona(self.sec.get('persona_file'), shared.get('persona') or ''),
+                                  tools, self.link is not None, kinds, place and place.rules)
+                run_dir = os.path.dirname(self._system_path())
+                os.makedirs(run_dir, exist_ok=True)
+                agy_cfg = self.sec.get('agy', 'auto')
+                agy_bin = (resolve_antigravity_cli(agy_cfg, self.env)
+                           or program(agy_cfg if agy_cfg != 'auto' else 'agy')
+                           or (agy_cfg if agy_cfg and agy_cfg != 'auto' else 'agy'))
+                r = ask_agy(msg, sys_text, agy=agy_bin, model=model, effort=self.sec.get('talk_effort', 'low'),
+                            tools=tools, timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=run_dir,
+                            kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX,
+                            env=self.env)
+            else:
+                path = self.system_file(tools, shared.get('persona') or '', kinds, place and place.rules)
+                r = ask(msg, path, claude=program(self.sec.get('claude', 'claude')) or 'claude', model=model,
+                        effort=self.sec.get('talk_effort', 'low'), tools=tools,
+                        timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=os.path.dirname(path),
+                        kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX)
         except OSError as e:  # the private file could not be written
             r = dict(EMPTY, error=f'{type(e).__name__}: {e}'[:160])
         if not kinds:

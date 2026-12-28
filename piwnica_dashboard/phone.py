@@ -22,7 +22,7 @@ from collections import namedtuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
 
-from . import talk
+from . import config as config_mod, talk
 from .private import write
 
 TOKEN_FILE = '~/.config/piwnica-dashboard/phone.token'
@@ -129,9 +129,15 @@ def private(address):
 
 
 def label(model):
-    """'Sonnet 5.6' of 'claude-sonnet-5-6'."""
+    """'Sonnet 5.6' of 'claude-sonnet-5-6', 'Gemini 4 Neon (low)' of 'gemini-4-neon-low'."""
     m = re.fullmatch(r'claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?', model)
-    return f'{m[1].capitalize()} {m[2]}' + (f'.{m[3]}' if m[3] else '') if m else model
+    if m:
+        return f'{m[1].capitalize()} {m[2]}' + (f'.{m[3]}' if m[3] else '')
+    g = re.fullmatch(r'gemini-(?:(\d+(?:\.\d+)?)-)?([a-z]+)(?:-(none|low|medium|high|xhigh|max))?', model)
+    if g:
+        head = f'Gemini {g[1]} {g[2].capitalize()}' if g[1] else f'Gemini {g[2].capitalize()}'
+        return f'{head} ({g[3]})' if g[3] else head
+    return model
 
 
 def pair_link(url, token):
@@ -151,13 +157,14 @@ def _text(doc, key, n):
 class Phone:
     """What the phone may ask for, without the HTTP around it."""
 
-    def __init__(self, sec, answer, log=print):
+    def __init__(self, sec, answer, log=print, config_path=None):
         self.sec, self.answer, self.log = sec, answer, log  # answer: talk.Talker.answer
+        self.config_path = config_path
         self.one = threading.Lock()
         self.server, self.closed = None, threading.Event()
 
     @classmethod
-    def from_config(cls, sec, wise, panels, talker, log=print):
+    def from_config(cls, sec, wise, panels, talker, log=print, config_path=None):
         """The phone's side of the talker of the desktop: the same memory and the same link, its own answers.
         None when [wise_one] phone_listen is empty."""
         if not sec.get('phone_listen'):
@@ -165,14 +172,17 @@ class Phone:
         if listen_at(sec['phone_listen']) is None:
             log(f'piwnica-dashboard: phone off, [wise_one] phone_listen is not an address: {sec["phone_listen"]}')
             return None
-        own = talk.Talker.for_wise(sec, wise, panels, act=False, memory=talker.memory, link=talker.link, tag='phone', log=log)
-        return cls(sec, own.answer, log)
+        own = talk.Talker.for_wise(sec, wise, panels, act=False, memory=talker.memory, link=talker.link,
+                                   tag='phone', log=log, config_path=config_path)
+        return cls(sec, own.answer, log, config_path=config_path)
 
     def models(self):
         return [str(m) for m in self.sec.get('phone_models') or MODELS]
 
     def default(self):
-        return self.sec.get('phone_model') or self.sec.get('talk_model') or self.models()[0]
+        pm = config_mod.read_value(self.config_path, 'wise_one', 'phone_model', self.sec.get('phone_model')) if self.config_path else self.sec.get('phone_model')
+        tm = config_mod.read_value(self.config_path, 'wise_one', 'talk_model', self.sec.get('talk_model')) if self.config_path else self.sec.get('talk_model')
+        return pm or tm or self.models()[0]
 
     def enter(self, address, header):
         """Refuses whoever is not the owner's phone."""
@@ -206,7 +216,8 @@ class Phone:
         finally:
             self.one.release()
         if not r['text']:
-            raise Refused(503, 'no_answer', f'Claude nie odpowiedział: {r["error"]}')
+            who = 'Gemini' if talk.is_agy(model) else 'Claude'
+            raise Refused(503, 'no_answer', f'{who} nie odpowiedział: {r["error"]}')
         return {'ok': True, 'text': r['text'], 'mood': r['mood'], 'actions': r['actions'][:ACTIONS_MAX], 'note': r['note'],
                 'model': r['model'], 'ms': r['ms']}
 

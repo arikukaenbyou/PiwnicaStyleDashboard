@@ -44,13 +44,14 @@ DEFAULTS = {
                  'vikunja_url': '', 'token_file': '~/.config/piwnica-dashboard/vikunja.token', 'vikunja_interval': 300,
                  'due_days': 2, 'overdue_max_days': 30, 'repos_dir': '~/Projects', 'repos': {}, 'skip_repos': [],
                  'candidates': 5,
-                 'claude': 'claude', 'triage_model': 'claude-sonnet-5-6', 'triage_daily': 10,
+                 'claude': 'claude', 'agy': 'auto', 'triage_model': 'claude-sonnet-5-6', 'triage_daily': 10,
                  'slots': ['teraz', '20:00', 'jutro 9:00'], 'models': {}, 'limit_gate': 90, 'late_minutes': 20,
-                 'quiet_hours': [23, 8], 'in_games': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
+                 'quiet_hours': [23, 8], 'in_games': False, 'in_media': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
                  'propose_every_h': 3, 'skip_task_h': 24, 'context': True,
                  'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
-                 'talk_daily': 200, 'talk_actions': ['remind', 'task', 'thread'], 'task_project': 'Inbox', 'moods': {},
+                 'talk_daily': 200, 'talk_actions': ['remind', 'task', 'thread', 'light'], 'task_project': 'Inbox', 'moods': {},
+                 'ha_url': '', 'ha_token_file': '~/.config/piwnica-dashboard/home-assistant.token',
                  'voice': False, 'voice_url': '', 'voice_command': [], 'voice_model': 'tts', 'voice_name': '',
                  'voice_volume': 0.8, 'voice_rate': 24000,
                  'voice_asks': True, 'voice_player': [], 'voice_idle_min': 10,
@@ -324,6 +325,9 @@ limit_gate = 90
 quiet_hours = [23, 8]
 # Questions also while a game runs (needs [mascot] in_games, else she is hidden then).
 in_games = false
+# Questions and voice also while watching video/anime (Jellyfin, Netflix, local video players, fullscreen
+# browser video on any monitor). false = never interrupt while watching, even when in_games = true.
+in_media = false
 # Seconds between two questions; an unanswered one steps aside after ask_timeout_min minutes for an hour.
 ask_every = 90
 ask_timeout_min = 10
@@ -341,9 +345,14 @@ context = true
 talk = true
 # Who she is: a text file with her persona, used as the system prompt. "" = a plain, friendly helper.
 persona_file = ""
-# The model, and the lighter one used once the week's Claude limit for it is at limit_gate ("" = never).
+# The model, and the lighter one used once the week's limit for it is at limit_gate ("" = never).
+# Claude models ("claude-sonnet-5-6") run via `claude -p`; Gemini models ("gemini-4-neon-low",
+# "gemini-4-neon-medium") run via the local Antigravity CLI (`agy`). Switching talk_model in this file
+# takes effect on the next sentence without a restart.
 talk_model = "claude-sonnet-5-6"
 talk_fallback = "claude-haiku-5-5"
+# Antigravity CLI path for gemini-* talk models: "auto", a path, or "agy".
+agy = "auto"
 # Tools she may use to look something up: [] = none, or "WebSearch" and "WebFetch" (they only read the web;
 # an answer that needs them takes longer). Nothing else is accepted here. A page she reads is then in the
 # same call as what she knows (the titles of your tasks and threads): [] is the careful choice.
@@ -353,12 +362,18 @@ talk_history = 8
 talk_show_min = 3
 talk_daily = 200
 # What she may propose to do when you ask for it: "remind" (a reminder in the bubble at a time you name), "task" (a
-# new Vikunja task), "thread" (a T3 Code thread for an order, in a new worktree of a repo in repos_dir). The bubble
-# says exactly what would happen, and it happens only after you click "Tak"; every step is kept in
-# ~/.local/state/piwnica-dashboard/wise-one-actions.jsonl. [] = she only talks.
-talk_actions = ["remind", "task", "thread"]
+# new Vikunja task), "thread" (a T3 Code thread for an order, in a new worktree of a repo in repos_dir), "light" (one
+# light of the home on or off, needs ha_url below). The bubble says exactly what would happen, and it happens only
+# after you click "Tak"; every step is kept in ~/.local/state/piwnica-dashboard/wise-one-actions.jsonl. [] = she
+# only talks.
+talk_actions = ["remind", "task", "thread", "light"]
 # The Vikunja project for a new task that fits none of the others.
 task_project = "Inbox"
+# The lights of your home: the address of Home Assistant and a file (chmod 600) with a long-lived access token (your
+# profile there > Security). Asked only when you write to her, for the names, rooms and states of the lights; they
+# are then part of what she is told. Only entities called light.* are ever switched. "" = off.
+ha_url = ""
+ha_token_file = "~/.config/piwnica-dashboard/home-assistant.token"
 # Her answers read aloud by a speech server: one with OpenAI's POST /v1/audio/speech (streamed PCM or a WAV), at
 # "http://127.0.0.1:8080" or on a Unix socket, "unix:/path/to/socket". It gets the words of her answers, so keep it
 # on this computer. voice = false silences her at once, without a restart; she is also silent in quiet_hours and

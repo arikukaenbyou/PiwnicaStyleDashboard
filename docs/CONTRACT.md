@@ -3,8 +3,9 @@
 Po co: zmiana po drugiej stronie (ariku.pl, Luneta, Vikunja, Forgejo, dostawcy AI) nie ma psuć pulpitu po cichu.
 Zmieniasz trasę albo pole z tego pliku, to najpierw sprawdź, co tu o nim napisane.
 
-Piwnica tylko czyta: zapytania HTTP z listy to `GET` i nic nie jest po drugiej stronie zmieniane. Jedyny
-wyjątek to łącze pamięci Wise One (`POST`, domyślnie wyłączone, sekcja niżej).
+Piwnica tylko czyta: zapytania HTTP z listy to `GET` i nic nie jest po drugiej stronie zmieniane. Wyjątki
+to łącze pamięci Wise One (`POST`, domyślnie wyłączone) i to, co właściciel zatwierdził kliknięciem „Tak”: nowe
+zadanie w Vikunji i przełączenie światła w Home Assistancie (sekcje niżej).
 W jednym miejscu pytają Piwnicę inni: telefon właściciela, sekcja „Telefon: rozmowa z Wise One”.
 Pola spoza tabel są ignorowane, więc dodanie nowego niczego nie psuje. Przykłady w tym pliku mają wymyślone
 dane i są uruchamiane w `tests/test_contract.py` przez te same funkcje, które czytają prawdziwe odpowiedzi.
@@ -25,6 +26,9 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `GET /api/v1/tasks/{id}/comments` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One |
 | `GET /api/v1/projects` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One, najwyżej raz na godzinę |
 | `PUT /api/v1/projects/{id}/tasks` | Vikunja | jak wyżej, token z prawem tworzenia zadań | 10 s, treść odpowiedzi 15 s | tylko po kliknięciu „Tak” pod propozycją zadania; bez ponawiania |
+| `POST /api/template` | Home Assistant | token długoterminowy: plik `[wise_one] ha_token_file` | 3 s, treść odpowiedzi 4 s | przed odpowiedzią w rozmowie na pulpicie, najwyżej raz na 20 s; po błędzie przerwa 60 s |
+| `POST /api/services/light/{service}` | Home Assistant | jak wyżej | jak wyżej | tylko po kliknięciu „Tak” pod propozycją światła; bez ponawiania |
+| `GET /api/states/{entity_id}` | Home Assistant | jak wyżej | jak wyżej | do 3 razy po przełączeniu światła |
 | `GET /api/v1/repos/{full}/actions/runs` | Forgejo | plik `[builds] token_file`, inaczej `FORGEJO_API_KEY` (ze środowiska albo z `.env.local` instalacji afterlife) | 10 s | `[builds] interval`, 30 s |
 | `GET /api/v1/repos/{full}/actions/runs/{id}/jobs` | Forgejo | jak wyżej | 8 s | jak wyżej |
 | `GET /api/v1/repos/{full}/tags` | Forgejo | jak wyżej | 5 s | jak wyżej |
@@ -33,7 +37,8 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `GET /api/v1/user/actions/runners` | Forgejo | jak wyżej | 8 s | gdy trasa administratora odmówi |
 | `GET /api/oauth/usage` | Anthropic (nieudokumentowane) | token OAuth Claude Code z `[claude] credentials`, tylko odczyt | 10 s | `[claude] interval`, 60 s; po HTTP 429 do 900 s |
 
-Adres ariku.pl to `[afterlife] base_url`, Vikunji `[wise_one] vikunja_url` (puste = wyłączone), Forgejo
+Adres ariku.pl to `[afterlife] base_url`, Vikunji `[wise_one] vikunja_url` (puste = wyłączone), Home
+Assistanta `[wise_one] ha_url` (puste = wyłączone), Forgejo
 `[builds] forgejo_url`, łącza pamięci `[wise_one] link_url` (puste = wyłączone). Odpowiedź z kodem spoza 2xx to błąd `HTTP <kod> <message|error>`; przekierowań klient nie śledzi (token zostaje przy adresie, dla którego był). Inwentarz, status
 updatera i limity AI po nieudanym odświeżeniu zostawiają ostatni dobry wynik; reszta jak w swojej sekcji.
 „Wiek” danych liczy się od ostatniego udanego pobrania. Przy trwającej awarii rośnie, a obok widać komunikat błędu.
@@ -327,6 +332,26 @@ Projekty: `id`, `title`, `is_archived` (bez archiwalnych i bez widoków z `id` p
 proponuje zadań. Jedyny zapis to nowe zadanie: `{"title": tekst, "description": HTML z akapitów <p>}`, a z odpowiedzi
 czytane jest `id`. Kod 4xx to odmowa; 5xx, przekroczony czas albo odpowiedź bez `id` znaczą „nie wiadomo, czy
 powstało”: dashboard nie ponawia, tylko prosi o sprawdzenie. Zmian, zamykania i usuwania zadań w kodzie nie ma.
+
+## Home Assistant
+
+Kod: `collect/home.py`. Tylko światła, dla Wise One. Szablon wysłany na `/api/template` niczego nie zmienia i zwraca
+listę encji `light.*` (przykład niżej): `id`, `name` i `area` (nazwa i pokój, idą do modelu), `state` (`on`, `off`,
+wszystko inne = niedostępne i nie do przełączenia). Encja o `id` spoza `light.*` jest pomijana.
+
+Zapis: `light/turn_on` albo `light/turn_off` z treścią `{"entity_id": "light.…"}`, jedno światło naraz. Potem
+dashboard czyta `state` tego światła i dopiero zgodny stan nazywa sukcesem. Kod 4xx to odmowa; 5xx i przekroczony
+czas znaczą „polecenie mogło dojść”. Innych usług, encji i ustawień Home Assistanta w kodzie nie ma. Token ma
+wszystkie prawa konta, na którym powstał, więc ograniczenie do świateł jest tylko po stronie dashboardu.
+Bez tokenu albo gdy Home Assistant nie odpowiada, Wise One mówi, że nie widzi świateł, a reszta rozmowy działa.
+
+<!-- przyklad: lights -->
+```json
+[
+  {"id": "light.przyklad", "name": "Przykładowe światło", "area": "Salon", "state": "off"},
+  {"id": "light.przyklad_2", "name": "Lampka", "area": null, "state": "unavailable"}
+]
+```
 
 ## Forgejo
 

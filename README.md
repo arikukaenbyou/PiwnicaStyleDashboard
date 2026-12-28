@@ -300,7 +300,8 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   what (*Zapisane w pamięci: …*, *Usunięte z pamięci: …*) and the journal keeps it with the exchange: nothing she
   remembers changes out of your sight, and one answer drops five things at most.
 - **What she can do when you ask:** a reminder in the bubble at a time you name, a new Vikunja task, a T3 Code thread
-  for an order (a new worktree of a clone in `repos_dir`; Sonnet or Opus, now or later). She only proposes it.
+  for an order (a new worktree of a clone in `repos_dir`; Sonnet or Opus, now or later), a light of the home on or
+  off. She only proposes it.
   Under her answer the dashboard says in its own words exactly what would happen, and it happens after you click
   *Tak*, never before and never because of words alone; a long order has to be scrolled to its end first. *Nie*,
   three minutes of silence or your next sentence let it go. Every proposal, your decision and the outcome is a line
@@ -309,6 +310,13 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   that is after it) and stays until you click it. `talk_actions` picks the kinds (`[]` = she only talks), a task that
   fits no project goes to `task_project`. A task needs a token that may create tasks; nothing here can change,
   close or delete one. `talk --here` cannot do any of this: there is nothing to click.
+- **The lights (optional):** `ha_url` with the address of your Home Assistant and a long-lived access token in
+  `ha_token_file` (chmod 600) let her switch one light at a time, on or off. She is told the name, room and state of
+  every `light.*` entity; `piwnica-dashboard wise-one` lists them. Nothing else is read or switched: a lamp that
+  Home Assistant knows as a `switch.*` is not on the list until you make it a light there (*Settings > Devices &
+  services > Helpers > Change device type of a switch*). After your *Tak* the dashboard looks whether the light has
+  followed and says so when it has not. Home Assistant is asked only when you write to her, never in the background.
+  Its token can do everything your account there can, the limit to lights is the dashboard's: guard the file.
 - **What the model behind her can reach:** nothing by itself. The call has no MCP servers, no settings and no tools. `talk_tools = ["WebSearch",
   "WebFetch"]` lets her look things up on the web (such an answer takes about ten seconds); nothing else is
   accepted there. With them on, the text of a page she reads is in the same call as what she knows (the titles
@@ -345,6 +353,7 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
 piwnica-dashboard talk                   # the box to write in
 piwnica-dashboard talk co mam dziś?      # the words, straight to the running character
 piwnica-dashboard talk przypomnij mi o 18:30 o praniu   # she proposes, you click
+piwnica-dashboard talk zapal światło w kuchni   # the same with a light of the home
 piwnica-dashboard talk --here co tam?    # her answer in this terminal (the dashboard may be off)
 piwnica-dashboard phone                  # let your phone talk to her: a QR code (--new locks the old phone out)
 piwnica-dashboard talk --memory          # what she keeps and how the memory link is; --forget N drops thing N
@@ -453,13 +462,18 @@ kliknięcia i omija postać na tapecie (maska holdout).
   pokazuje pamięć. `link_url` łączy jej pamięć z serwerem: przed odpowiedzią pobiera lekcje, streszczenia i
   ostatnie rozmowy spoza pulpitu, po odpowiedzi dosyła wymianę (tylko właściciel, tylko https; trasa w
   `docs/CONTRACT.md`).
-- **Akcje z potwierdzeniem (`talk_actions`):** poproszona, proponuje przypomnienie o porze, nowe zadanie w Vikunji
-  albo wątek T3 Code z polecenia. Dymek pokazuje słowami dashboardu, co dokładnie się stanie, i dzieje się to
-  dopiero po kliknięciu „Tak” (długie polecenie trzeba najpierw przewinąć do końca). „Nie”, trzy minuty ciszy albo
+- **Akcje z potwierdzeniem (`talk_actions`):** poproszona, proponuje przypomnienie o porze, nowe zadanie w Vikunji,
+  wątek T3 Code z polecenia albo zapalenie lub zgaszenie światła w domu. Dymek pokazuje słowami dashboardu, co
+  dokładnie się stanie, i dzieje się to dopiero po kliknięciu „Tak” (długie polecenie trzeba najpierw przewinąć do końca). „Nie”, trzy minuty ciszy albo
   następne zdanie kasują propozycję. Każda propozycja, decyzja i wynik zostają w `wise-one-actions.jsonl`.
   Przypomnienie przetrwa restart, pokazuje się także w ciszy nocnej i czeka na kliknięcie; odwołuje je
   `wise-one --cancel <id>`. Zadanie bez pasującego projektu trafia do `task_project`, a token musi mieć prawo
   tworzenia zadań. `talk_actions = []` zostawia samą rozmowę.
+- **Światła (`ha_url`, `ha_token_file`):** z adresem Home Assistanta i długoterminowym tokenem w pliku (chmod 600)
+  przełącza jedno światło naraz. Zna nazwę, pokój i stan każdej encji `light.*` (lista: `piwnica-dashboard wise-one`).
+  Lampy, którą Home Assistant ma jako `switch.*`, nie zobaczy, dopóki nie zrobisz z niej światła w Home Assistancie
+  (*Ustawienia > Urządzenia oraz usługi > Pomocnicy > Zmień typ przełącznika*). Po „Tak” dashboard sprawdza, czy
+  światło się przełączyło, i mówi, gdy nie. Pyta tylko wtedy, gdy do niej piszesz, nigdy w tle.
 - **Głos (`voice`, `voice_url`, `voice_command`):** czyta jej odpowiedzi na głos przez serwer mowy na tym komputerze
   (`POST /v1/audio/speech`, strumień PCM albo WAV; http albo gniazdo `unix:/ścieżka`). Dashboard sam go odpala, gdy do niej piszesz,
   i zatrzymuje po `voice_idle_min` minutach ciszy oraz przy starcie gry. Klik w dymek albo następne zdanie przerywa

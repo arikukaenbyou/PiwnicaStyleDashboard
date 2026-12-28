@@ -13,7 +13,7 @@ import cairo
 
 from piwnica_dashboard import __main__ as cli
 from piwnica_dashboard import memory_link, talk
-from piwnica_dashboard.collect import afterlife, updater_status, updates
+from piwnica_dashboard.collect import afterlife, home, updater_status, updates
 from piwnica_dashboard.draw import Dashboard
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -149,6 +149,11 @@ class TestExamples(unittest.TestCase):
         self.assertEqual((g['done'], g['tasks'], g['critical_left']), (1, 2, 1))
         self.assertEqual((g['premium']['pulls'], g['event']['name'], g['advice']),
                          (10, 'Przykładowy event', 'Przykładowa rada'))
+
+    def test_lights(self):
+        self.assertEqual(home.view(example('lights')), [
+            {'id': 'light.przyklad', 'name': 'Przykładowe światło', 'area': 'Salon', 'state': 'off'},
+            {'id': 'light.przyklad_2', 'name': 'Lampka', 'area': '', 'state': None}])
 
     def test_memory(self):
         v = memory_link.view(example('memory'))
