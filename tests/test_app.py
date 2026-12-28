@@ -232,6 +232,34 @@ class TestWiseOneDriver(unittest.TestCase):
         d.hear()
         self.assertEqual(m.asked, [('Ty: gram, ale powiedz', '…')])
 
+    def test_watching_anime_silences_questions_and_voice_even_with_in_games(self):
+        d, m, hushed = self.d, self.d.mascot, []
+        d.config_path = os.path.join(self.dir, 'c.toml')
+        with open(d.config_path, 'w') as f:
+            f.write('[wise_one]\nvoice = true\n')
+        self.wise.sec['quiet_hours'] = []
+        d.ask_in_games = True
+        d.ask_in_media = False
+        d.watching = lambda: True
+        d.voice = SimpleNamespace(hush=lambda: hushed.append('hush'), say=lambda t: self.fail('spoke during media'),
+                                  allowed=lambda: d.may_speak(), release=lambda: None, wake=lambda: None, error=None)
+        d.t3 = SimpleNamespace(sample=lambda: {'items': [{'id': 'th1', 'kind': 'question', 'title': 'Panel',
+                                                          'project': 'P', 'path': '/r', 'link': 'https://t3/th1',
+                                                          'run': 'r1', 'at': 0}]})
+        self.assertFalse(d.may_speak())
+        d.tick()
+        d.tick()
+        self.assertEqual((m.asked, hushed, self.wise.watching), ([], ['hush'], True))
+        # Once done watching, voice and questions resume
+        d.watching = lambda: False
+        d.voice = SimpleNamespace(hush=lambda: None, say=lambda t: hushed.append(('say', t)),
+                                  allowed=lambda: d.may_speak(), release=lambda: None, wake=lambda: None, error=None)
+        self.assertTrue(d.may_speak())
+        with mock.patch.object(app, 'idle_seconds', lambda: 1):
+            self.assertEqual(d.tick(), True)
+        self.assertEqual(len(m.asked), 1)
+        self.assertEqual(len(hushed), 2)
+
 
 @unittest.skipIf(app is None, 'python-gobject not installed')
 class TestWiseOneDriverStart(unittest.TestCase):

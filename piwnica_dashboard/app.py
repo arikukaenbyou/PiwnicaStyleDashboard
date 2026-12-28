@@ -28,6 +28,7 @@ from .collect.t3code import app_link  # noqa: E402
 from .collector import Collector  # noqa: E402
 from .context import active_prop, idle_seconds  # noqa: E402
 from .games import game_running  # noqa: E402
+from .media import MediaWatcher  # noqa: E402
 from .scene import Scene, load_holdout  # noqa: E402
 
 TITLE = 'piwnica-dashboard'
@@ -150,8 +151,9 @@ class App:
                 if b.scene.dash is not None:
                     self.mascot.set_cutouts(b.scene.dash.rects.values())
         self.paused = self.playing = False
+        self.media = MediaWatcher().start()
         self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits, lambda: self.paused, lambda: self.playing,
-                                        self.panel_data)
+                                        self.panel_data, watching=lambda: self.media.active)
         watch = AnvilWatch.from_config(cfg, self.strike, log=lambda s: print(s, flush=True))
         if watch is not None:
             GLib.timeout_add_seconds(2, steady(watch.tick, 'anvil'))
@@ -241,6 +243,7 @@ class App:
 
     def quit(self):
         health.remove(self.health_path)
+        self.media.close()
         if self.wise:
             self.wise.close()
         Gtk.main_quit()
@@ -253,40 +256,44 @@ class WiseOneDriver:
     her (talk.py). Needs the character on screen."""
 
     @classmethod
-    def start(cls, cfg, mascot, limits, game=lambda: False, playing=lambda: False, panels=lambda: None):
+    def start(cls, cfg, mascot, limits, game=lambda: False, playing=lambda: False, panels=lambda: None,
+              watching=lambda: False):
         sec = cfg.get('wise_one') or {}
         if not sec.get('enabled'):
             return None
         if mascot is None:
             print(f'{TITLE}: wise one off, it needs the [mascot] character', flush=True)
             return None
-        return cls(sec, mascot, limits, game, playing, panels, cfg.get('_path'))
+        return cls(sec, mascot, limits, game, playing, panels, cfg.get('_path'), watching=watching)
 
     def __init__(self, sec, mascot, limits, game=lambda: False, playing=lambda: False, panels=lambda: None,
-                 config_path=None):
-        # game(): a game or anything fullscreen, the questions may have to wait; playing(): really a game
+                 config_path=None, watching=lambda: False):
+        # game(): a game or anything fullscreen, the questions may have to wait; playing(): really a game;
+        # watching(): video/anime in Jellyfin, Netflix, fullscreen browser or a local video player
         from . import wise_one
         from .collect.t3code import T3Collector
         from .collect.vikunja import VikunjaCollector
         self.mod, self.mascot, self.limits, self.game, self.playing = wise_one, mascot, limits, game, playing
+        self.watching = watching
         self.ask_in_games = bool(sec.get('in_games', False))
+        self.ask_in_media = bool(sec.get('in_media', False))
         self.config_path = config_path
         log = lambda s: print(s, flush=True)  # noqa: E731
         self.wise = wise_one.WiseOne(sec, log=log)
         self.talk, self.moods, self.reacted, self.linked = None, sec.get('moods') or {}, None, False
-        self.voice, self.voice_on, self.said_aloud, self.in_game = None, bool(sec.get('voice')), None, False
+        self.voice, self.voice_on, self.said_aloud, self.in_game, self.in_media = None, bool(sec.get('voice')), None, False, False
         self.phone = None
         self.voice_asks, self.asked_aloud = bool(sec.get('voice_asks', True)), {}
         if sec.get('talk', True):
             from . import talk
             from .voice import Voice
             self.talk = talk
-            talker = talk.Talker.for_wise(sec, self.wise, panels, log=log)
+            talker = talk.Talker.for_wise(sec, self.wise, panels, log=log, config_path=config_path)
             self.wise.talker, self.linked = talker.answer, talker.link is not None
             self.wise.on_change = lambda: GLib.idle_add(self.refresh)  # from the answering thread: show it now
             self.voice = Voice.from_config(sec, self.may_speak, log=log)
             from .phone import Phone
-            self.phone = Phone.from_config(sec, self.wise, panels, talker, log=log)
+            self.phone = Phone.from_config(sec, self.wise, panels, talker, log=log, config_path=config_path)
             if self.phone:
                 self.phone.start()
             self.wise.recover()  # an action the last run was cut short in
@@ -317,11 +324,14 @@ class WiseOneDriver:
                 self.voice.wake()
             self.tick()
 
+    def _media_quiet(self):
+        return bool(getattr(self, 'watching', lambda: False)()) and not bool(getattr(self, 'ask_in_media', False))
+
     def may_speak(self):
-        """[wise_one] voice as it is in the file now, so that switching it off works at once; never over a game or
-        anything fullscreen."""
+        """[wise_one] voice as it is in the file now, so that switching it off works at once; never over a game,
+        anything fullscreen, or while watching video/anime."""
         on = config_mod.read_value(self.config_path, 'wise_one', 'voice', False) if self.config_path else self.voice_on
-        return bool(on) and not self.playing() and not self.game()
+        return bool(on) and not self.playing() and not self.game() and not self._media_quiet()
 
     def refresh(self):
         """Her answer has come (the answering thread asks for this through the main loop): no waiting for the tick."""
@@ -361,11 +371,17 @@ class WiseOneDriver:
             self.in_game = not self.in_game
             if self.in_game:
                 self.voice.release()
+        watching_now = bool(getattr(self, 'watching', lambda: False)())
+        media_quiet = watching_now and not bool(getattr(self, 'ask_in_media', False))
+        if self.voice and media_quiet != getattr(self, 'in_media', False):
+            self.in_media = media_quiet
+            if media_quiet:
+                self.voice.hush()
         hidden = m.paused or not m.ready  # for a game: the questions wait (and do not time out)
-        quiet = hidden or (self.game() and not self.ask_in_games)  # she stays ([mascot] in_games), the questions wait
+        quiet = hidden or media_quiet or (self.game() and not self.ask_in_games)  # she stays ([mascot] in_games), the questions wait
         if self.talk or not quiet:  # what the owner writes to her is answered at once, also during a game: she is
             self.wise.feed(t3=self.t3.sample(), vik=self.vik.sample() if self.vik else None,  # told what is true now
-                           limits=self.limits(), game=self.playing())
+                           limits=self.limits(), game=self.playing(), watching=watching_now)
         if hidden:
             self.away = True
             return True

@@ -101,7 +101,11 @@ def in_quiet(now, quiet):
 
 
 def limit_pct(limits, model):
-    """Highest weekly use (%) that counts for the model among the Claude limits, None when unknown."""
+    """Highest weekly use (%) that counts for the model among the plan limits, None when unknown."""
+    if model == 'gemini':
+        pcts = [float(lim.get('pct') or 0) for lim in limits or ()
+                if lim.get('pool') == 'gemini' and 'week' in str(lim.get('label') or '').lower()]
+        return max(pcts) if pcts else None
     own = f'week {model}'  # the scoped week carries the version: 'week sonnet-5-6'
     pcts = [float(lim.get('pct') or 0) for lim in limits or ()
             if (lim.get('group') or 'Claude') == 'Claude'
@@ -221,7 +225,7 @@ class WiseOne:
         self.on_change = None  # called from the answering thread when the bubble has something new
         self.models = {k: dict(DEFAULT_MODELS[k], **(self.sec.get('models') or {}).get(k, {})) for k in DEFAULT_MODELS}
         self.lock = threading.RLock()
-        self.t3, self.vik, self.limits, self.game = {}, {}, [], False
+        self.t3, self.vik, self.limits, self.game, self.watching = {}, {}, [], False, False
         self.front = front if self.sec.get('context', True) else None
         self.current = None  # the question on screen
         self.shown_at = 0.0
@@ -297,8 +301,8 @@ class WiseOne:
         self.st['notes'] = self.st['notes'][-10:]
 
     # -- input -----------------------------------------------------------------------------------
-    def feed(self, t3=None, vik=None, limits=None, game=False):
-        self.game = game
+    def feed(self, t3=None, vik=None, limits=None, game=False, watching=False):
+        self.game, self.watching = game, watching
         if t3 is not None:
             self.t3 = t3
         if vik is not None:

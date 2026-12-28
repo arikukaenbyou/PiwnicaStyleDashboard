@@ -42,6 +42,8 @@ class TestSmall(unittest.TestCase):
     def test_the_name_of_a_model(self):
         self.assertEqual([phone.label(m) for m in phone.MODELS], ['Sonnet 5.6', 'Opus 5.6', 'Haiku 5.5', 'Fable 5.2'])
         self.assertEqual(phone.label('claude-opus-6'), 'Opus 6')
+        self.assertEqual(phone.label('gemini-4-neon-low'), 'Gemini 4 Neon (low)')
+        self.assertEqual(phone.label('gemini-4-neon'), 'Gemini 4 Neon')
         self.assertEqual(phone.label('moj-model'), 'moj-model')
 
     def test_the_pairing_link(self):

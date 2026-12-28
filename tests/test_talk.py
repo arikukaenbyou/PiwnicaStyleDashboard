@@ -614,6 +614,69 @@ class TestTalker(Tmp):
         self.assertTrue(r['error'])
         self.assertEqual(self.calls, [])
 
+    def test_gemini_neon_runs_through_agy_and_can_switch_back_live(self):
+        cfg = os.path.join(self.dir, 'config.toml')
+        with open(cfg, 'w', encoding='utf-8') as f:
+            f.write('[wise_one]\ntalk_model = "gemini-4-neon-low"\ntalk_fallback = "claude-sonnet-5-6"\n')
+        agy_out = '\n'.join([
+            json.dumps({'event': 'init', 'conversation_id': 'c1', 'init': {'model': 'gemini-4-neon-low'}}),
+            json.dumps({'event': 'result', 'result': {
+                'status': 'SUCCESS', 'duration_seconds': 2.5, 'response': '{"text":"Hej na Neonie.","mood":"happy"}',
+                'structured_output': {'text': 'Hej na Neonie.', 'mood': 'happy', 'remember': [], 'forget': []},
+            }}),
+        ])
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            if '--input-format' in cmd:
+                return Done(agy_out)
+            return Done(reply('Wróciłam na Sonneta.', 'amused'))
+
+        env = {'XDG_STATE_HOME': os.path.join(self.dir, 'state'), 'XDG_RUNTIME_DIR': os.path.join(self.dir, 'run'),
+               'GEMINI_HOME': '/tmp/t3-override', 'ANTIGRAVITY_LS_ADDRESS': 'localhost:1234',
+               'AGY_ACP_FORCE_FILE_STORAGE': '1', 'PATH': '/usr/bin'}
+        w = wo.WiseOne({}, path=os.path.join(self.dir, 'w.json'), log=lambda s: None, front=lambda: None)
+        # Claude weekly limit at 99% must NOT kick Gemini off!
+        w.feed(limits=[{'label': 'week', 'pct': 99.0, 'group': 'Claude'},
+                       {'label': 'gemini week', 'pct': 30.0, 'pool': 'gemini', 'group': 'Antigravity t3'}], watching=True)
+        t = talk.Talker.for_wise({'talk_model': 'gemini-4-neon-low', 'talk_fallback': 'claude-sonnet-5-6', 'agy': '/bin/agy'},
+                                 w, run=run, clock=lambda: NOON, log=self.logs.append, env=env, config_path=cfg)
+        r = t.answer('test neona', NOON)
+        self.assertEqual((r['text'], r['mood'], r['model'], r['ms']), ('Hej na Neonie.', 'happy', 'gemini-4-neon-low', 2500))
+        cmd, kw = calls[0]
+        self.assertEqual((cmd[0], cmd[cmd.index('--model') + 1]), ('/bin/agy', 'gemini-4-neon-low'))
+        self.assertNotIn('--effort', cmd)  # tier already in slug
+        self.assertNotIn('GEMINI_HOME', kw['env'])
+        self.assertNotIn('ANTIGRAVITY_LS_ADDRESS', kw['env'])
+        self.assertNotIn('AGY_ACP_FORCE_FILE_STORAGE', kw['env'])
+        sent = json.loads(kw['input'])
+        self.assertEqual(sent['event'], 'user')
+        self.assertIn('Właściciel właśnie coś ogląda.', sent['message']['content'])
+        self.assertIn('test neona', sent['message']['content'])
+        # Gemini quota >= gate falls back to Sonnet
+        w.feed(limits=[{'label': 'gemini week', 'pct': 95.0, 'pool': 'gemini', 'group': 'Antigravity t3'}])
+        self.assertEqual(t.model(), 'claude-sonnet-5-6')
+        # Switching talk_model back to Sonnet in config.toml takes effect immediately without restart
+        w.feed(limits=[])
+        with open(cfg, 'w', encoding='utf-8') as f:
+            f.write('[wise_one]\ntalk_model = "claude-sonnet-5-6"\ntalk_fallback = "claude-haiku-5-5"\n')
+        r2 = t.answer('wracamy', NOON + 1)
+        self.assertEqual((r2['text'], r2['model']), ('Wróciłam na Sonneta.', 'claude-sonnet-5-6'))
+        self.assertIn('--system-prompt-file', calls[1][0])
+
+    def test_parse_agy_errors_and_settings(self):
+        self.assertIsNone(talk.parse_agy('not json'))
+        err = talk.parse_agy(json.dumps({'event': 'result', 'result': {'status': 'ERROR', 'error': 'quota'}}))
+        self.assertEqual((err['text'], err['error']), (None, 'quota'))
+        s_none = json.loads(talk.agy_settings())
+        self.assertIn('read_url(*)', s_none['permissions']['deny'])
+        self.assertIn('command(*)', s_none['permissions']['deny'])
+        s_web = json.loads(talk.agy_settings(['WebFetch']))
+        self.assertNotIn('read_url(*)', s_web['permissions']['deny'])
+        self.assertIn('read_url(*)', s_web['permissions']['allow'])
+        self.assertIn('--effort', talk.agy_command('agy', 'gemini-4-neon', effort='low'))
+
 
 class TestMoods(unittest.TestCase):
     MOTIONS, EMOTES = ['laughing', 'thinking', 'wave', 'happy'], ['amused', 'happy', 'focused', 'love']

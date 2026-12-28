@@ -44,9 +44,9 @@ DEFAULTS = {
                  'vikunja_url': '', 'token_file': '~/.config/piwnica-dashboard/vikunja.token', 'vikunja_interval': 300,
                  'due_days': 2, 'overdue_max_days': 30, 'repos_dir': '~/Projects', 'repos': {}, 'skip_repos': [],
                  'candidates': 5,
-                 'claude': 'claude', 'triage_model': 'claude-sonnet-5-6', 'triage_daily': 10,
+                 'claude': 'claude', 'agy': 'auto', 'triage_model': 'claude-sonnet-5-6', 'triage_daily': 10,
                  'slots': ['teraz', '20:00', 'jutro 9:00'], 'models': {}, 'limit_gate': 90, 'late_minutes': 20,
-                 'quiet_hours': [23, 8], 'in_games': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
+                 'quiet_hours': [23, 8], 'in_games': False, 'in_media': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
                  'propose_every_h': 3, 'skip_task_h': 24, 'context': True,
                  'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
@@ -325,6 +325,9 @@ limit_gate = 90
 quiet_hours = [23, 8]
 # Questions also while a game runs (needs [mascot] in_games, else she is hidden then).
 in_games = false
+# Questions and voice also while watching video/anime (Jellyfin, Netflix, local video players, fullscreen
+# browser video on any monitor). false = never interrupt while watching, even when in_games = true.
+in_media = false
 # Seconds between two questions; an unanswered one steps aside after ask_timeout_min minutes for an hour.
 ask_every = 90
 ask_timeout_min = 10
@@ -342,9 +345,14 @@ context = true
 talk = true
 # Who she is: a text file with her persona, used as the system prompt. "" = a plain, friendly helper.
 persona_file = ""
-# The model, and the lighter one used once the week's Claude limit for it is at limit_gate ("" = never).
+# The model, and the lighter one used once the week's limit for it is at limit_gate ("" = never).
+# Claude models ("claude-sonnet-5-6") run via `claude -p`; Gemini models ("gemini-4-neon-low",
+# "gemini-4-neon-medium") run via the local Antigravity CLI (`agy`). Switching talk_model in this file
+# takes effect on the next sentence without a restart.
 talk_model = "claude-sonnet-5-6"
 talk_fallback = "claude-haiku-5-5"
+# Antigravity CLI path for gemini-* talk models: "auto", a path, or "agy".
+agy = "auto"
 # Tools she may use to look something up: [] = none, or "WebSearch" and "WebFetch" (they only read the web;
 # an answer that needs them takes longer). Nothing else is accepted here. A page she reads is then in the
 # same call as what she knows (the titles of your tasks and threads): [] is the careful choice.
