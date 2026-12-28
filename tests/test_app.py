@@ -164,6 +164,22 @@ class TestWiseOneDriver(unittest.TestCase):
             d.show(dict(q, key='due:2'))
             self.assertEqual(len(said), 4)
 
+    def test_short_say_and_voice_asks_kind_filter_work_live(self):
+        d, said = self.d, []
+        d.voice = SimpleNamespace(say=said.append, allowed=lambda: True, hush=lambda: None)
+        d.config_path = os.path.join(self.dir, 'c.toml')
+        with open(d.config_path, 'w') as f:
+            f.write('[wise_one]\nvoice_asks = ["t3", "daily"]\n')
+        with mock.patch.object(app, 'idle_seconds', lambda: 0):
+            d.show({'id': 't3:1#1', 'key': 't3:1', 'sig': 'r1', 'kind': 't3', 'head': 'Decyzja w T3',
+                    'text': 'Przerywam (Firefox). Długi tytuł.', 'say': 'Projekt afterlife: czeka na Twoją odpowiedź.'})
+            d.show({'id': 'due:1#2', 'key': 'due:1', 'sig': '10', 'kind': 'due', 'head': 'Termin',
+                    'text': '#1 Zadanie', 'say': 'Zbliża się termin: Zadanie.'})
+            d.talk = None  # mood on daily must not fail when talk is off
+            d.show({'id': 'daily:1#3', 'key': 'daily:1', 'sig': '2027-01-15', 'kind': 'daily',
+                    'head': 'Plan na dziś', 'text': 'Linia 1\nLinia 2', 'say': 'Plan na dziś.', 'mood': 'happy'})
+        self.assertEqual(said, ['Projekt afterlife: czeka na Twoją odpowiedź.', 'Plan na dziś.'])
+
     def test_the_voice_switch_works_without_a_restart_and_never_over_a_game(self):
         d = self.d
         d.config_path = os.path.join(self.dir, 'c.toml')

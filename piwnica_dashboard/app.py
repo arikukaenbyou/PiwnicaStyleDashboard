@@ -275,6 +275,7 @@ class WiseOneDriver:
         from .collect.vikunja import VikunjaCollector
         self.mod, self.mascot, self.limits, self.game, self.playing = wise_one, mascot, limits, game, playing
         self.watching = watching
+        self.panels = panels
         self.ask_in_games = bool(sec.get('in_games', False))
         self.ask_in_media = bool(sec.get('in_media', False))
         self.config_path = config_path
@@ -283,7 +284,7 @@ class WiseOneDriver:
         self.talk, self.moods, self.reacted, self.linked = None, sec.get('moods') or {}, None, False
         self.voice, self.voice_on, self.said_aloud, self.in_game, self.in_media = None, bool(sec.get('voice')), None, False, False
         self.phone = None
-        self.voice_asks, self.asked_aloud = bool(sec.get('voice_asks', True)), {}
+        self.voice_asks, self.asked_aloud = sec.get('voice_asks', True), {}
         if sec.get('talk', True):
             from . import talk
             from .voice import Voice
@@ -346,24 +347,35 @@ class WiseOneDriver:
             m.unask()
             return
         m.ask(q)
-        if q.get('mood') and q['id'] != self.reacted:
+        if self.talk and q.get('mood') and q['id'] != self.reacted:
             self.reacted = q['id']
             m.react(self.talk.mood_acts(q['mood'], m.can['motions'], m.can['emotes'], self.moods))
         if self.voice and q.get('aloud') and q.get('aloud') != self.said_aloud:  # once, whatever else the bubble changes
             self.said_aloud = q['aloud']
-            self.voice.say(q['text'])
+            self.voice.say(q.get('say') or q['text'])
         elif self.voice and q['kind'] != 'talk':
             self.ask_aloud(q)
+
+    @staticmethod
+    def _voice_allows(asks, kind):
+        """Whether [wise_one] voice_asks lets a question of `kind` be read aloud (bool or list of kinds)."""
+        if isinstance(asks, bool):
+            return asks
+        if isinstance(asks, (list, tuple, set)):
+            return bool(asks) and (kind in asks or kind == 'test')
+        return bool(asks)
 
     def ask_aloud(self, q):
         """A question of hers, once -- also when it comes back in an hour -- and not into an empty room: it waits until
         the owner touches the mouse or the keyboard. A reminder is said when its time comes."""
-        if not self.voice_asks or self.asked_aloud.get(q['key']) == q['sig'] or not self.voice.allowed():
+        asks = (config_mod.read_value(self.config_path, 'wise_one', 'voice_asks', self.voice_asks)
+                if self.config_path else self.voice_asks)
+        if not self._voice_allows(asks, q['kind']) or self.asked_aloud.get(q['key']) == q['sig'] or not self.voice.allowed():
             return
         if q['kind'] not in ('remind', 'test') and (idle_seconds() or 0) > AWAY:
             return
         self.asked_aloud[q['key']] = q['sig']
-        self.voice.say(q['text'])
+        self.voice.say(q.get('say') or q['text'])
 
     def tick(self):
         m = self.mascot
@@ -380,8 +392,9 @@ class WiseOneDriver:
         hidden = m.paused or not m.ready  # for a game: the questions wait (and do not time out)
         quiet = hidden or media_quiet or (self.game() and not self.ask_in_games)  # she stays ([mascot] in_games), the questions wait
         if self.talk or not quiet:  # what the owner writes to her is answered at once, also during a game: she is
+            panels = self.panels() if getattr(self, 'panels', None) else None
             self.wise.feed(t3=self.t3.sample(), vik=self.vik.sample() if self.vik else None,  # told what is true now
-                           limits=self.limits(), game=self.playing(), watching=watching_now)
+                           limits=self.limits(), game=self.playing(), watching=watching_now, panels=panels)
         if hidden:
             self.away = True
             return True
