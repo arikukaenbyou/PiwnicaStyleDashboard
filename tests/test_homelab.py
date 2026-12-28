@@ -198,6 +198,29 @@ class TestProxmox(unittest.TestCase):
         self.assertEqual(d['inventory_summary']['guest_count'], 1)
         self.assertIsNotNone(d['inventory_at'])
         self.assertTrue(all(a == 'PVEAPIToken=dash@pve!dashboard=secret' and p == 'AA:BB' for _u, a, p in calls))
+
+    def test_auto_node_prefers_local_node_in_cluster(self):
+        tok = os.path.join(tempfile.mkdtemp(), 'tok')
+        with open(tok, 'w') as f:
+            f.write('dash@pve!dashboard=secret\n')
+
+        def fetch(url, headers, pin):
+            path = url.split('/api2/json', 1)[1].split('?')[0]
+            data = {
+                '/nodes': [{'node': 'pve2'}, {'node': 'pve1'}],
+                '/cluster/status': [
+                    {'type': 'cluster', 'name': 'homelab'},
+                    {'type': 'node', 'name': 'pve2', 'ip': '192.0.2.24', 'local': 0},
+                    {'type': 'node', 'name': 'pve1', 'ip': '192.0.2.100', 'local': 1},
+                ],
+                '/nodes/pve1/status': self.STATUS,
+                '/cluster/resources': self.RES,
+            }.get(path, [])
+            return {'data': data}
+
+        c = proxmox.ProxmoxCollector('192.0.2.100', tok, 'AA:BB', background=False, fetch=fetch,
+                                     scan=lambda host, user: [])
+        self.assertEqual(c.sample()['node'], 'pve1')
         self.assertEqual(proxmox.ProxmoxCollector('h', '/nonexistent', background=False).sample(), {'error': 'no token'})
 
     def test_proxmox_token_created_after_start_is_picked_up(self):
