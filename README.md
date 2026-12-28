@@ -323,12 +323,16 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   of your tasks and threads), and a page written to mislead a model could try to make her fetch an address that
   carries some of it, or to propose an action you did not ask for: read what stands above *Tak*. Leave them off
   if that matters to you.
+- **Daily rhythm (`rhythm`, `rhythm_morning`, `rhythm_evening`):** once in the morning (`[8, 12]`) she gives a short
+  plan of the day from the calendar / „co teraz” panel, Vikunja deadlines, waiting T3 threads, reminders and homelab
+  alerts, and once in the evening (`[20, 23]`) she asks for a wrap-up (what started today, what still hangs). Dates
+  are stored in `wise-one.json`, so restarts never repeat a summary; `rhythm = false` turns both off.
 - **Her voice (optional):** `voice = true` with `voice_url` reads her answers aloud: any speech server on this computer
   with OpenAI's `POST /v1/audio/speech` (streamed PCM, or a WAV), over http or on a Unix socket. It gets the words of
   her answers, so keep it local. With `voice_command` the dashboard starts the server when you write to her and stops
   it after `voice_idle_min` minutes without a word, so the graphics card is free in between. An answer is read
-  sentence by sentence, each while the rest of it is being made; a click on the bubble or your next sentence stops her. Her own questions are read too (`voice_asks`), each once
-  and only while somebody is at the computer. `voice_player` sends the sound to another speaker, over ssh for
+  sentence by sentence, each while the rest of it is being made; a click on the bubble or your next sentence stops her. Her own questions are read too (`voice_asks` — `true`, `false`, or a list of kinds like `["remind", "t3", "due", "task", "start", "daily"]`, picked up live without a restart), each once
+  and only while somebody is at the computer, using a short spoken form (for T3 threads, just the project name and question type, without active window names). `voice_player` sends the sound to another speaker, over ssh for
   example. She is silent in `quiet_hours`, during
   a game and over anything fullscreen, and `voice = false` silences her at once, without a restart. No voice and no
   model come with the dashboard.
@@ -474,10 +478,14 @@ kliknięcia i omija postać na tapecie (maska holdout).
   Lampy, którą Home Assistant ma jako `switch.*`, nie zobaczy, dopóki nie zrobisz z niej światła w Home Assistancie
   (*Ustawienia > Urządzenia oraz usługi > Pomocnicy > Zmień typ przełącznika*). Po „Tak” dashboard sprawdza, czy
   światło się przełączyło, i mówi, gdy nie. Pyta tylko wtedy, gdy do niej piszesz, nigdy w tle.
+- **Rytm dnia (`rhythm`, `rhythm_morning`, `rhythm_evening`):** najwyżej raz rano (`[8, 12]`) podaje plan dnia z
+  kalendarza / panelu „co teraz”, terminów Vikunji, czekających wątków T3, przypomnień i alertów homelabu, a raz
+  wieczorem (`[20, 23]`) pyta o domknięcie (co dziś ruszyło i co jeszcze wisi). Daty zapisują się w `wise-one.json`,
+  więc restart nie powtarza podsumowania; `rhythm = false` wyłącza oba.
 - **Głos (`voice`, `voice_url`, `voice_command`):** czyta jej odpowiedzi na głos przez serwer mowy na tym komputerze
   (`POST /v1/audio/speech`, strumień PCM albo WAV; http albo gniazdo `unix:/ścieżka`). Dashboard sam go odpala, gdy do niej piszesz,
   i zatrzymuje po `voice_idle_min` minutach ciszy oraz przy starcie gry. Klik w dymek albo następne zdanie przerywa
-  czytanie. Czyta też swoje pytania (`voice_asks`), każde raz i tylko, gdy ktoś siedzi przy komputerze.
+  czytanie. Czyta też swoje pytania (`voice_asks`: `true`, `false` albo lista kategorii np. `["remind", "t3", "due", "task", "start", "daily"]`, odczytywana na żywo bez restartu), każde raz i tylko, gdy ktoś siedzi przy komputerze, w krótkiej wersji głosowej (przy wątkach T3 sam projekt i rodzaj pytania, bez nazwy aktywnego okna).
   `voice_player` wysyła dźwięk na inny głośnik, np. przez ssh. Milczy w `quiet_hours`, w grze i przy pełnym ekranie; `voice = false` ucisza ją od razu, bez restartu.
   Głosu ani modelu nie ma w repo.
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.

@@ -48,6 +48,7 @@ DEFAULTS = {
                  'slots': ['teraz', '20:00', 'jutro 9:00'], 'models': {}, 'limit_gate': 90, 'late_minutes': 20,
                  'quiet_hours': [23, 8], 'in_games': False, 'in_media': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
                  'propose_every_h': 3, 'skip_task_h': 24, 'context': True,
+                 'rhythm': True, 'rhythm_morning': [8, 12], 'rhythm_evening': [20, 23],
                  'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
                  'talk_daily': 200, 'talk_actions': ['remind', 'task', 'thread', 'light'], 'task_project': 'Inbox', 'moods': {},
@@ -337,6 +338,11 @@ propose_every_h = 3
 # first, and a short sentence says what she noticed (a game, that project, threads at work, the program in
 # front -- its name only, never the window title).
 context = true
+# Daily rhythm: a morning plan (calendar, Vikunja deadlines, T3 threads, homelab alerts) and an evening
+# wrap-up, at most once each a day (kept across restarts). rhythm = false turns both off.
+rhythm = true
+rhythm_morning = [8, 12]
+rhythm_evening = [20, 23]
 # Talking to her: `piwnica-dashboard talk` opens a box to write in (bind it to a key), `piwnica-dashboard talk
 # <words>` sends the words straight away. A short `claude -p` call (no MCP servers, no settings) answers in the
 # bubble with a face or a gesture that fits. She is told what the dashboard knows -- the time, T3 Code, Vikunja,
@@ -391,7 +397,8 @@ voice_volume = 0.8
 # Samples a second of the server's PCM, when its answer does not say (24000 is OpenAI's; too low sounds slow and deep).
 voice_rate = 24000
 # Her own questions in the bubble too, each once and only while somebody is at the computer (mouse or keyboard in the
-# last two minutes); reminders always. false = only answers.
+# last two minutes); reminders always. true = all (short spoken form for project/task alerts), false = only answers,
+# or a list of kinds to read aloud, e.g. ["remind", "t3", "due", "task", "start", "daily", "note"]. Picked up live.
 voice_asks = true
 # Another speaker: a command that plays raw 16-bit mono PCM from stdin, with {rate} and {volume} (0..100) filled in.
 # When it ends with an error (the speaker is off) the sentence comes from this computer; tried again after a minute.

@@ -32,7 +32,7 @@ import subprocess
 import threading
 import time
 
-from . import actions, context
+from . import actions, context, rhythm
 from . import triage as triage_mod
 from .collect import home, vikunja
 from .when import at_clock, fmt_when, slot_time
@@ -43,6 +43,12 @@ T3_TEXT = {
     'plan': ('Plan do akceptacji', '„{title}” ({project}) ma gotowy plan. Akceptujesz?'),
     'failed': ('Coś padło', 'Wątek „{title}” ({project}) skończył się błędem.'),
     'finished': ('Wątek skończył', '„{title}” ({project}) skończył pracę. Zerkniesz?'),
+}
+T3_SAY = {  # short spoken form: only the project and what kind of question, without window or thread clutter
+    'question': 'Projekt {project}: czeka na Twoją odpowiedź.',
+    'plan': 'Projekt {project}: plan do akceptacji.',
+    'failed': 'Projekt {project}: wątek skończył się błędem.',
+    'finished': 'Projekt {project}: wątek skończył pracę.',
 }
 MAX_REMINDERS = 100
 NO_TRACE = ' Tego wyniku nie udało się zapisać w dzienniku.'
@@ -225,7 +231,7 @@ class WiseOne:
         self.on_change = None  # called from the answering thread when the bubble has something new
         self.models = {k: dict(DEFAULT_MODELS[k], **(self.sec.get('models') or {}).get(k, {})) for k in DEFAULT_MODELS}
         self.lock = threading.RLock()
-        self.t3, self.vik, self.limits, self.game, self.watching = {}, {}, [], False, False
+        self.t3, self.vik, self.limits, self.game, self.watching, self.panels = {}, {}, [], False, False, {}
         self.front = front if self.sec.get('context', True) else None
         self.current = None  # the question on screen
         self.shown_at = 0.0
@@ -239,7 +245,7 @@ class WiseOne:
     # -- state ---------------------------------------------------------------------------------
     def _blank(self):
         return {'quiet': {}, 'triage': {}, 'triage_day': ['', 0], 'scheduled': [], 'launched': [], 'notes': [],
-                'reminders': [], 'last_answer': 0.0, 'last_propose': 0.0}
+                'reminders': [], 'rhythm': {}, 'last_answer': 0.0, 'last_propose': 0.0}
 
     def _load(self):
         st = self._blank()
@@ -301,7 +307,7 @@ class WiseOne:
         self.st['notes'] = self.st['notes'][-10:]
 
     # -- input -----------------------------------------------------------------------------------
-    def feed(self, t3=None, vik=None, limits=None, game=False, watching=False):
+    def feed(self, t3=None, vik=None, limits=None, game=False, watching=False, panels=None):
         self.game, self.watching = game, watching
         if t3 is not None:
             self.t3 = t3
@@ -309,6 +315,8 @@ class WiseOne:
             self.vik = vik
         if limits is not None:
             self.limits = limits
+        if panels is not None:
+            self.panels = panels
 
     # -- questions ---------------------------------------------------------------------------------
     def _q(self, key, sig, kind, head, text, choices, **extra):
@@ -335,22 +343,26 @@ class WiseOne:
             if self.quiet(key, s['at'], now):
                 continue
             pct = limit_pct(self.limits, s['model'])
+            proj = s.get('repo') or 'T3'
             if pct is not None and pct >= gate:
                 other = 'sonnet' if s['model'] == 'opus' else None
                 choices = [('go', 'Odpal mimo to')] + ([('sonnet', 'Na Sonnecie')] if other else []) + \
                           [('tomorrow', 'Jutro'), ('cancel', 'Anuluj')]
                 return self._q(key, s['at'], 'start', 'Limit prawie zużyty',
                                f'Pora na {named(s)} ({label}), ale tydzień jest zużyty w {pct:.0f}%.',
-                               choices, task=s['id'])
+                               choices, task=s['id'],
+                               say=f'Projekt {proj}: pora na start, ale limit tygodnia jest na {pct:.0f} procent.')
             if s.get('ask'):
                 return self._q(key, s['at'], 'start', 'Start przerwany',
                                f'Odpalałam {named(s)} ({label}), gdy dashboard się zamknął. '
                                'Sprawdź w T3, czy wątek jest. Odpalić jeszcze raz?',
-                               [('go', 'Odpal'), ('cancel', 'Anuluj')], task=s['id'])
+                               [('go', 'Odpal'), ('cancel', 'Anuluj')], task=s['id'],
+                               say=f'Projekt {proj}: przerwany start, odpalić jeszcze raz?')
             if now - s['at'] > late:
                 return self._q(key, s['at'], 'start', 'Spóźniony start',
                                f'Miałam odpalić {named(s)} ({label}) {fmt_when(s["at"], now)}. Teraz?',
-                               [('go', 'Odpal'), ('tomorrow', 'Jutro'), ('cancel', 'Anuluj')], task=s['id'])
+                               [('go', 'Odpal'), ('tomorrow', 'Jutro'), ('cancel', 'Anuluj')], task=s['id'],
+                               say=f'Projekt {proj}: spóźniony start, odpalić teraz?')
         return None
 
     def _reminder(self, now):
@@ -378,6 +390,20 @@ class WiseOne:
             q['text'] = f'{say} {q["text"]}' if say else q['text']
         return q
 
+    def _rhythm_question(self, now):
+        """Morning plan and evening wrap-up, at most once each a day (survives a restart)."""
+        part = rhythm.due_part(now, self.sec, self.st['rhythm'])
+        if part is None or not (self.t3 or self.vik or self.panels):
+            return None
+        day = time.strftime('%Y-%m-%d', time.localtime(now))
+        self.st['rhythm'][part] = day
+        self.save()
+        doc = rhythm.build(part, now, t3=self.t3, vik=self.vik, panels=self.panels,
+                           reminders=self.st['reminders'], launched=self.st['launched'])
+        choices = ([('reply', 'Porozmawiaj')] if self.talker is not None else []) + [('ok', 'OK')]
+        return self._q(f'daily:{part}:{day}', day, 'daily', doc['head'], doc['text'], choices,
+                       say=doc['say'], mood=doc['mood'])
+
     def _t3_question(self, now):
         kinds = self.sec.get('t3_ask') or list(T3_TEXT)
         order = list(T3_TEXT)
@@ -386,10 +412,11 @@ class WiseOne:
             key = f't3:{it["id"]}'
             if it['kind'] not in kinds or self.quiet(key, it.get('run'), now):
                 continue
+            proj = it['project'] or 'T3'
             head, text = T3_TEXT[it['kind']]
-            return self._q(key, it.get('run'), 't3', head, text.format(title=it['title'], project=it['project'] or 'T3'),
+            return self._q(key, it.get('run'), 't3', head, text.format(title=it['title'], project=proj),
                            [('open', 'Otwórz'), ('later', 'Za godzinę'), ('skip', 'Pomiń')], link=it.get('link'),
-                           same=self._here(it.get('path'), it['project']))
+                           same=self._here(it.get('path'), it['project']), say=T3_SAY[it['kind']].format(project=proj))
         return None
 
     def _candidate(self, tid):
@@ -403,10 +430,12 @@ class WiseOne:
             when = fmt_when(d['due'], now)
             text = (f'#{d["id"]} „{d["title"]}”: termin minął {when}.' if d['overdue']
                     else f'#{d["id"]} „{d["title"]}”: termin {when}.')
+            say = (f'Minął termin {when}: {d["title"]}.' if d['overdue']
+                   else f'Zbliża się termin {when}: {d["title"]}.')
             choices = [('open', 'Otwórz')] + ([('plan', 'Daj agentowi')] if self._candidate(d['id']) else []) + \
                       [('tomorrow', 'Przypomnij jutro'), ('skip', 'Pomiń')]
             return self._q(key, d['due'], 'due', 'Termin minął' if d['overdue'] else 'Zbliża się termin', text, choices,
-                           link=f'{self.sec.get("vikunja_url", "").rstrip("/")}/tasks/{d["id"]}', task=d['id'])
+                           link=f'{self.sec.get("vikunja_url", "").rstrip("/")}/tasks/{d["id"]}', task=d['id'], say=say)
         return None
 
     def _verdict(self, c):
@@ -454,7 +483,8 @@ class WiseOne:
         return self._q(f'task:{c["id"]}', c.get('updated'), 'task', 'Co robimy?',
                        f'#{c["id"]} „{c["title"]}” ({c["repo"]}): proponuję {label}.{why} Kiedy?',
                        slots + [(f'model:{other}', f'{self.models[other]["label"]} zamiast'), ('skip', 'Nie teraz')],
-                       task=c['id'], model=model, same=self._here(c.get('path')))
+                       task=c['id'], model=model, same=self._here(c.get('path')),
+                       say=f'Projekt {c["repo"]}: {c["title"]}. Zaczynamy?')
 
     def _propose_question(self, now):
         every = float(self.sec.get('propose_every_h', 3)) * 3600
@@ -548,8 +578,8 @@ class WiseOne:
                 return None
             if now - self.st['last_answer'] < float(self.sec.get('ask_every', 90)):
                 return None
-            for make in (self._note_question, self._launch_question, self._t3_question, self._due_question,
-                         self._propose_question):
+            for make in (self._note_question, self._launch_question, self._rhythm_question, self._t3_question,
+                         self._due_question, self._propose_question):
                 q = make(now)
                 if q is not None:
                     self.current, self.shown_at = self._in_context(q), now
@@ -867,6 +897,11 @@ class WiseOne:
         tomorrow = at_clock(now, int(self.sec.get('morning', 9)), 0, 1)
         if kind == 'test':
             self.log(f'piwnica-dashboard: wise one test answered: {choice}')
+            return []
+        if kind == 'daily':
+            if choice == 'reply':
+                self.current, self.shown_at = q, now
+                return [('talk', None)]
             return []
         if kind == 'talk':
             if choice == 'reply':
