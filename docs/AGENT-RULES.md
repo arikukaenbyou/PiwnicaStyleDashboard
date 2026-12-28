@@ -191,8 +191,32 @@ na logowaniu Antigravity pozostają zakazane, subagenci `gemini-flash` i `gemini
   nie pchasz ręcznie, a remote `github` ma wyłączony push.
 - Krótkie commity po polsku, jedna logiczna zmiana na commit. Bez force-pusha na `main` i bez
   sekretów w historii.
-- Szczegóły procesu (branche, wersje, CI, wydania) są w `CLAUDE.md` albo `docs/WORKFLOW.md`
-  danego repo.
+- Szczegóły procesu (wersje, CI, wydania, kiedy potrzebna jest gałąź) są w `CLAUDE.md` albo
+  `docs/WORKFLOW.md` danego repo. Nazwy gałęzi i miejsce worktree są wszędzie takie jak niżej.
+
+### 7.1 Gałęzie i worktree (decyzja właściciela 2026-12-28, #1589)
+
+- **Nazwa: `<typ>/<nr>-<temat>`.** Typ to `feat`, `fix`, `docs` albo `chore`, numer pochodzi
+  z Vikunji, temat to 2–3 słowa bez polskich znaków i bez dat: `fix/1412-limit-tts`. Bez numeru
+  tylko wtedy, gdy zadania nie ma. Wyjątki: `tor/<temat>` w rpg-lab i fathom-lab (równoległe
+  tory gry) oraz `wise-one/…`, które zakłada automat. Gałąź `t3/<hash>` z T3 Code dostaje
+  właściwą nazwę przed pierwszym pushem.
+- **Jeden temat = jedna gałąź = jeden worktree.** Worktree leży w `~/.t3/worktrees/<repo>/`,
+  nazwany jak gałąź. W `~/Projects` są tylko główne checkouty, po jednym na repo, i stoją na
+  `main`. Drugi klon tego samego repo zakładasz tylko wtedy, gdy wymaga tego narzędzie.
+- **Po scaleniu sprzątasz swoje:** gałąź lokalną, zdalną i worktree. Najpierw
+  `git status --ignored`, bo `git worktree remove` bez pytania kasuje pliki ignorowane przez
+  gita (surowe grafiki, `.env.local`, zapisy). Dowiązanie `node_modules` usuwasz samo, przez
+  `rm`. `--force` dopiero po obejrzeniu, co zniknie. Worktree założone przez T3 Code usuwa T3.
+- Przerwana praca nie zostaje tylko na dysku: gałąź idzie na Forgejo, a decyzja „scalić czy
+  porzucić” do zadania w Vikunji.
+- **Wyjątek: Project Zomboid.** Starych lokalnych gałęzi tego repo nie wypychasz, bo ich historia
+  nie nadaje się do publikacji. Nowy stan idzie jako commit na wierzch `forgejo/main`.
+- Surowe grafiki i zdjęcia trzymasz w albumie w Immich (widoczność: archiwum), nie w repo ani
+  w ignorowanym katalogu worktree. W repo zostają pliki używane przez projekt i spis z sumami.
+- Stan wszystkich repo na komputerze właściciela pokazuje `projekty-stan` (`--sprzatanie`
+  wypisuje polecenia porządkujące, sam niczego nie usuwa). Hook `genesis pilnuj` przypomina
+  o nazwie i miejscu, ale nie zatrzymuje polecenia.
 
 ## 8. Jedna kolejka (decyzja właściciela 2026-11-15)
 
