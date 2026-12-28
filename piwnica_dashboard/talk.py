@@ -32,6 +32,7 @@ import time
 
 from . import actions, config as config_mod, context
 from .collect.afterlife import iso
+from .collect import genesis
 from .collect.claude import resolve_antigravity_cli
 from .private import append, held as _held, state_dir as _state, write as _write
 from .triage import program
@@ -78,7 +79,7 @@ SCHEMA = {
     'additionalProperties': False,
 }
 EMPTY = {'text': None, 'mood': 'neutral', 'remember': [], 'forget': [], 'action': None, 'error': None, 'ms': None, 'cost': None,
-         'actions': [], 'note': None}  # note: what the answer changed in her memory, shown under it
+         'actions': [], 'home_actions': [], 'note': None}  # note: what the answer changed in her memory, shown under it
 FORGET_MAX = 5  # remembered things one answer may drop
 NO_ANSWER = 'pusta odpowiedź'  # the reason when the CLI gave none of its own
 TIRED = 'Na dziś wystarczy rozmów: doszłyśmy do dziennego limitu (talk_daily w konfiguracji).'
@@ -550,6 +551,8 @@ def _fill_answer(v, out, text_max):
     out['forget'] = [x for x in drop if isinstance(x, int) and not isinstance(x, bool)][:FORGET_MAX]
     out['action'] = v['action'] if isinstance(v.get('action'), dict) else None  # as it came: actions.check() reads it
     out['actions'] = [a for a in v['actions'] if isinstance(a, dict)] if isinstance(v.get('actions'), list) else []
+    out['home_actions'] = ([a for a in v['home_actions'] if isinstance(a, dict)]
+                           if isinstance(v.get('home_actions'), list) else [])
     return True
 
 
@@ -689,7 +692,7 @@ class Talker:
     (memory), asks `claude -p` (or `agy` for gemini-* models) and writes the exchange down."""
 
     def __init__(self, sec, facts=None, week=None, memory=None, run=None, clock=time.time, log=print,
-                 env=os.environ, link=None, spawn=in_thread, kinds=lambda: (), tag='', config_path=None):
+                 env=os.environ, link=None, spawn=in_thread, kinds=lambda: (), tag='', config_path=None, gen=None):
         self.sec = sec or {}
         self.facts = facts or (lambda now: [])  # what she knows right now, as lines
         self.week = week or (lambda fam: None)  # % of the week's limit used for a model family
@@ -700,6 +703,7 @@ class Talker:
         self.tag = tag  # tells the system prompts of two talkers in one process apart
         self.spawn = spawn  # runs the sending to that server, off the answer's way
         self.config_path = config_path  # when set, talk_model / talk_fallback reload on the next sentence
+        self.gen = gen  # collect.genesis.Genesis: shared project/session coordination across hosts
         if link is not None:
             link.begin(self.memory)
         self.system_text = None
@@ -714,7 +718,7 @@ class Talker:
             kw['link'] = memory_link.from_config(sec, log=kw.get('log', print), env=kw.get('env', os.environ))
         kinds = wise.can if act else lambda: ()
         return cls(sec, facts=lambda now: facts(wise, now, panels()) + (wise.choices(now) if kinds() else []),
-                   week=lambda fam: limit_pct(wise.limits, fam), kinds=kinds, **kw)
+                   week=lambda fam: limit_pct(wise.limits, fam), kinds=kinds, gen=getattr(wise, 'genesis', None), **kw)
 
     def _live(self, key, default):
         val = self.sec.get(key, default)
@@ -754,6 +758,26 @@ class Talker:
             os.remove(self._system_path())
         self.system_text = None
 
+    def _ask_one(self, model, msg, tools, shared, kinds, place):
+        if is_agy(model):
+            sys_text = system(persona(self.sec.get('persona_file'), shared.get('persona') or ''),
+                              tools, self.link is not None, kinds, place and place.rules)
+            run_dir = os.path.dirname(self._system_path())
+            os.makedirs(run_dir, exist_ok=True)
+            agy_cfg = self.sec.get('agy', 'auto')
+            agy_bin = (resolve_antigravity_cli(agy_cfg, self.env)
+                       or program(agy_cfg if agy_cfg != 'auto' else 'agy')
+                       or (agy_cfg if agy_cfg and agy_cfg != 'auto' else 'agy'))
+            return ask_agy(msg, sys_text, agy=agy_bin, model=model, effort=self.sec.get('talk_effort', 'low'),
+                           tools=tools, timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=run_dir,
+                           kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX,
+                           env=self.env)
+        path = self.system_file(tools, shared.get('persona') or '', kinds, place and place.rules)
+        return ask(msg, path, claude=program(self.sec.get('claude', 'claude')) or 'claude', model=model,
+                   effort=self.sec.get('talk_effort', 'low'), tools=tools,
+                   timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=os.path.dirname(path),
+                   kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX)
+
     def answer(self, said, now=None, place=None):
         """Her answer to what the owner said: a copy of EMPTY filled in, 'text' None and 'error' on trouble.
         A good answer is in the journal when this returns, with what it made her keep or forget, and
@@ -779,27 +803,17 @@ class Talker:
             recent = [dict(e, where=e.get('where') or 'na pulpicie') for e in recent]
         notes = self.memory.notes()
         try:
-            msg = prompt(said, now, self.facts(now) + (place.knows if place else []), notes, recent, shared.get('lessons') or (),
-                         shared.get('summaries') or ())
-            if is_agy(model):
-                sys_text = system(persona(self.sec.get('persona_file'), shared.get('persona') or ''),
-                                  tools, self.link is not None, kinds, place and place.rules)
-                run_dir = os.path.dirname(self._system_path())
-                os.makedirs(run_dir, exist_ok=True)
-                agy_cfg = self.sec.get('agy', 'auto')
-                agy_bin = (resolve_antigravity_cli(agy_cfg, self.env)
-                           or program(agy_cfg if agy_cfg != 'auto' else 'agy')
-                           or (agy_cfg if agy_cfg and agy_cfg != 'auto' else 'agy'))
-                r = ask_agy(msg, sys_text, agy=agy_bin, model=model, effort=self.sec.get('talk_effort', 'low'),
-                            tools=tools, timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=run_dir,
-                            kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX,
-                            env=self.env)
-            else:
-                path = self.system_file(tools, shared.get('persona') or '', kinds, place and place.rules)
-                r = ask(msg, path, claude=program(self.sec.get('claude', 'claude')) or 'claude', model=model,
-                        effort=self.sec.get('talk_effort', 'low'), tools=tools,
-                        timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=os.path.dirname(path),
-                        kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX)
+            knows = self.facts(now) + genesis.facts(self.gen, said) + (place.knows if place else [])
+            msg = prompt(said, now, knows, notes, recent, shared.get('lessons') or (), shared.get('summaries') or ())
+            r = self._ask_one(model, msg, tools, shared, kinds, place)
+            # Cross-provider fallback (e.g. Gemini Neon <-> Claude Sonnet) so one provider's outage or quota
+            # never locks the owner out of Wise One.
+            spare = self._live('talk_fallback', 'claude-haiku-5-5')
+            if not r['text'] and spare and spare != model and is_agy(spare) != is_agy(model):
+                self.log(f'piwnica-dashboard: wise one talk on {model} failed ({r["error"]}), trying {spare}')
+                r2 = self._ask_one(spare, msg, tools, shared, kinds, place)
+                if r2['text']:
+                    r, model = r2, spare
         except OSError as e:  # the private file could not be written
             r = dict(EMPTY, error=f'{type(e).__name__}: {e}'[:160])
         if not kinds:

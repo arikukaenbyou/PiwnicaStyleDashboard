@@ -383,6 +383,8 @@ class WiseOneDriver:
             self.in_game = not self.in_game
             if self.in_game:
                 self.voice.release()
+                if getattr(self, 'phone', None):
+                    self.phone.release()
         watching_now = bool(getattr(self, 'watching', lambda: False)())
         media_quiet = watching_now and not bool(getattr(self, 'ask_in_media', False))
         if self.voice and media_quiet != getattr(self, 'in_media', False):

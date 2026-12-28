@@ -15,10 +15,11 @@ import time
 from .private import append, held, state_dir, write
 from .when import fmt_when, read_time
 
-KINDS = ('remind', 'task', 'thread', 'light')
-NAMES = {'remind': 'Przypomnienie', 'task': 'Zadanie w Vikunji', 'thread': 'Wątek w T3 Code', 'light': 'Światło'}
+KINDS = ('remind', 'task', 'thread', 'light', 'genesis_note')
+NAMES = {'remind': 'Przypomnienie', 'task': 'Zadanie w Vikunji', 'thread': 'Wątek w T3 Code', 'light': 'Światło',
+         'genesis_note': 'Notatka w Genesis'}
 STATES = {'on': 'zapalone', 'off': 'zgaszone', None: 'niedostępne'}  # of a light (collect/home.py)
-MODELS = ('sonnet', 'opus')
+MODELS = ('sonnet', 'opus', 'neon')
 TEXT_MAX = 200  # characters of what a reminder says, of a title
 MORE_MAX = 1500  # characters of a task's description, of a thread's order
 FAR = 366 * 86400  # s ahead a reminder or a start may be set for
@@ -48,12 +49,16 @@ FIELDS = {
     'task': '  - kind "task" to nowe zadanie w Vikunji. text: tytuł; more: opis, gdy jest co dopisać; project: nazwa '
             'jednego z projektów z danych, gdy któryś pasuje.\n',
     'thread': '  - kind "thread" to wątek agenta kodującego w T3 Code. text: krótki tytuł; more: pełne polecenie dla agenta, '
-              'zrozumiałe bez tej rozmowy; repo: nazwa jednego z repozytoriów z danych; model: "sonnet", a "opus" przy '
-              'trudnej pracy albo gdy właściciel o niego prosi; at: tylko gdy ma ruszyć później, zapis jak w "remind".\n',
+              'zrozumiałe bez tej rozmowy; repo: nazwa jednego z repozytoriów z danych; model: "sonnet", "opus" przy '
+              'trudnej pracy albo "neon" (Gemini 4 Neon), gdy właściciel o niego prosi; at: tylko gdy ma ruszyć później, '
+              'zapis jak w "remind".\n',
     'light': '  - kind "light" to jedno światło w domu, zapalone albo zgaszone od razu. light: jego identyfikator z listy '
              'świateł w danych, przepisany dokładnie; state: "on" albo "off"; text: nazwa światła. Dopasuj nazwę i '
              'pokój; gdy żadne nie pasuje albo pasuje kilka, powiedz, jakie światła tam widzisz, i dopytaj. '
              'Innych urządzeń, jasności, barwy ani kilku świateł naraz nie umiesz.\n',
+    'genesis_note': '  - kind "genesis_note" to dopisanie krótkiej notatki/decyzji do wątku projektowego w Genesis '
+                    '(genesis topic note). project: nazwa wątku z listy Genesis w danych (np. "wise-one-asystentka", '
+                    '"rpg-lab"); text: treść notatki (jedno zwięzłe zdanie).\n',
 }
 
 
@@ -93,11 +98,11 @@ def _named(name, known):
     return next((k for k in known if str(k).lower() == want), None) if want else None
 
 
-def check(raw, now, kinds=KINDS, projects=None, repos=None, inbox='', lights=()):
+def check(raw, now, kinds=KINDS, projects=None, repos=None, inbox='', lights=(), topics=()):
     """(proposal, None) for an action this dashboard can do as described, else (None, why). `projects`:
     {name: id}, `repos`: {name: path}, `inbox`: the project for a task that names none of them,
-    `lights`: those of collect/home.py. All it returns is made here: a field the kind does not have, a path or
-    an id of the model's never gets through."""
+    `lights`: those of collect/home.py, `topics`: known Genesis topic slugs. All it returns is made here:
+    a field the kind does not have, a path or an id of the model's never gets through."""
     if not isinstance(raw, dict) or raw.get('kind') not in KINDS:
         return None, 'nie wiem, co miałoby się stać'
     kind = raw['kind']
@@ -108,6 +113,16 @@ def check(raw, now, kinds=KINDS, projects=None, repos=None, inbox='', lights=())
     out = {'kind': kind, 'text': clean(raw.get('text'), TEXT_MAX)}
     if not out['text']:
         return None, 'brakuje treści'
+    if kind == 'genesis_note':
+        slug = _named(raw.get('project'), topics or ()) or ''
+        if not slug:
+            raw_slug = clean(raw.get('project'), 60).lower()
+            from .collect.genesis import valid_topic
+            slug = valid_topic(raw_slug) if raw_slug and not topics else ''
+        if not slug:
+            said = clean(raw.get('project'), 60)
+            return None, f'nie znam wątku Genesis „{said}”' if said else 'nie wiem, do którego wątku Genesis dopisać'
+        return {'kind': 'genesis_note', 'project': slug, 'text': out['text']}, None
     if kind == 'remind' or (kind == 'thread' and clean(raw.get('at'), 40)):
         at = read_time(raw.get('at') or '', now)
         if at is None:
@@ -163,6 +178,8 @@ def details(a, now, label='', warn=''):
                 + '\n(z dopiskiem, że dodała je Wise One z pulpitu)')
     if a['kind'] == 'light':
         return f'{"Zapalenie" if a["state"] == "on" else "Zgaszenie"} światła przez Home Assistant:\n{a["text"]}, {a["light"]}'
+    if a['kind'] == 'genesis_note':
+        return f'Notatka w Genesis, wątek „{a["project"]}”:\n{a["text"]}'
     start = f'start {when_exactly(a["at"], now)}' if a.get('at') and a['at'] > now else 'od razu'
     return (f'Wątek w T3 Code, repo „{a["repo"]}”, {label or a["model"]}, {start}:\n{a["text"]}'
             + (f'\nPolecenie: {a["more"]}' if a['more'] != a['text'] else '')

@@ -18,21 +18,39 @@ import re
 import secrets
 import socket
 import threading
+import time
 from collections import namedtuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
 
-from . import config as config_mod, talk
+from . import actions, config as config_mod, stt, talk
 from .private import write
 
 TOKEN_FILE = '~/.config/piwnica-dashboard/phone.token'
 PORT = 8791
 BODY_MAX = 128 * 1024
-RULES_MAX, CONTEXT_MAX, TEXT_MAX, ACTIONS_MAX = 12000, 16000, 4000, 8
+AUDIO_MAX = stt.AUDIO_MAX
+RULES_MAX, CONTEXT_MAX, TEXT_MAX, ACTIONS_MAX, HOME_ACTIONS_MAX = 12000, 16000, 4000, 8, 4
+PENDING_TTL, PENDING_MAX = 900, 50  # 15 min for a proposed home action to be tapped on the phone
 CONNECTIONS = 8  # at once, whoever is behind them: more are closed unheard
 RETRY = 30  # s between two tries to listen on an address this computer does not have yet
-MODELS = ('claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5', 'claude-fable-5-2')
+MODELS = (
+    'gemini-4-neon-low',
+    'gemini-4-neon-medium',
+    'gemini-4-neon-high',
+    'claude-sonnet-5-6',
+    'claude-opus-5-6',
+    'claude-haiku-5-5',
+    'claude-fable-5-2',
+)
 WHERE = 'w telefonie'
+BUTTON_LABELS = {
+    'remind': '⏰ Zapisz przypomnienie',
+    'task': '＋ Dodaj do Vikunji',
+    'thread': '▶ Odpal w T3 Code',
+    'light': '💡 Przełącz światło',
+    'genesis_note': '📝 Dopisz w Genesis',
+}
 RULES = """\
 Rozmawiasz z właścicielem. Tym razem pisze albo mówi do Ciebie z telefonu, z aplikacji Companion; na jego
 pulpicie też mieszkasz i masz jedną pamięć na oba miejsca. Twoja odpowiedź pokaże się na ekranie telefonu
@@ -55,12 +73,29 @@ Jak odpowiadasz:
 Pola odpowiedzi:
 - text: to, co mówisz.
 - mood: nastrój tej odpowiedzi; od niego zależy Twoja mina.
-- actions: propozycje akcji w telefonie, tylko gdy wynikają z prośby właściciela. Ich rodzaje opisuje ściąga
-  aplikacji niżej. Zawsze wpisujesz je w to pole, nigdy w tekst ani w blok json. Bez propozycji: pusta lista.
+- actions: propozycje akcji w telefonie (aplikacja Companion), tylko gdy wynikają z prośby właściciela. Ich rodzaje
+  opisuje ściąga aplikacji niżej. Zawsze wpisujesz je w to pole, nigdy w tekst ani w blok json. Bez propozycji: [].
+- home_actions: propozycje akcji na komputerze w domu i w usługach (T3 Code, Vikunja, Home Assistant, Genesis,
+  przypomnienie na pulpicie), tylko gdy właściciel o nie prosi i dany rodzaj jest na liście niżej. Każda wymaga
+  dotknięcia przycisku w telefonie, zanim cokolwiek się wykona. Bez propozycji: [].
 - remember: trwałe fakty o właścicielu i jego stałe prośby, które przydadzą się w kolejnych rozmowach, każdy
   w jednym krótkim zdaniu. Zwykle puste: nie powtarzaj tego, co już pamiętasz, i nie zapisuj spraw na raz.
 - forget: numery rzeczy z Twojej pamięci do usunięcia, tylko gdy właściciel każe coś zapomnieć albo poprawia fakt.
 """
+
+
+def home_rules(kinds):
+    if not kinds:
+        return ''
+    return ('\nAkcje domowe i T3 Code (pole home_actions — lista, zwykle 0 lub 1 element, najwyżej 4):\n'
+            + ''.join(actions.FIELDS[k] for k in kinds if k in actions.FIELDS))
+
+
+def phone_shape(kinds=()):
+    props = dict(SHAPE['properties'])
+    if kinds:
+        props['home_actions'] = {'type': 'array', 'items': actions.schema(kinds)}
+    return dict(SHAPE, properties=props)
 _TEXT = {'type': 'string'}
 SHAPE = dict(talk.SCHEMA, properties=dict(talk.SCHEMA['properties'], actions={
     'type': 'array',
@@ -157,24 +192,28 @@ def _text(doc, key, n):
 class Phone:
     """What the phone may ask for, without the HTTP around it."""
 
-    def __init__(self, sec, answer, log=print, config_path=None):
+    def __init__(self, sec, answer, log=print, config_path=None, wise=None, transcriber=None, clock=time.time):
         self.sec, self.answer, self.log = sec, answer, log  # answer: talk.Talker.answer
-        self.config_path = config_path
+        self.config_path, self.wise, self.transcriber, self.clock = config_path, wise, transcriber, clock
         self.one = threading.Lock()
+        self.stt_lock = threading.Lock()
+        self.pending_lock = threading.Lock()
+        self.pending = {}  # aid -> (validated action dict, expires_at)
+        self.seq = 0
         self.server, self.closed = None, threading.Event()
 
     @classmethod
     def from_config(cls, sec, wise, panels, talker, log=print, config_path=None):
-        """The phone's side of the talker of the desktop: the same memory and the same link, its own answers.
-        None when [wise_one] phone_listen is empty."""
+        """The phone's side of the talker of the desktop: the same memory, Genesis, and home actions (confirmed
+        with a tap via /wise-one/act), plus optional on-demand local STT. None when phone_listen is empty."""
         if not sec.get('phone_listen'):
             return None
         if listen_at(sec['phone_listen']) is None:
             log(f'piwnica-dashboard: phone off, [wise_one] phone_listen is not an address: {sec["phone_listen"]}')
             return None
-        own = talk.Talker.for_wise(sec, wise, panels, act=False, memory=talker.memory, link=talker.link,
+        own = talk.Talker.for_wise(sec, wise, panels, act=True, memory=talker.memory, link=talker.link,
                                    tag='phone', log=log, config_path=config_path)
-        return cls(sec, own.answer, log, config_path=config_path)
+        return cls(sec, own.answer, log, config_path=config_path, wise=wise, transcriber=stt.Transcriber(sec, log=log))
 
     def models(self):
         return [str(m) for m in self.sec.get('phone_models') or MODELS]
@@ -194,8 +233,51 @@ class Phone:
             raise Refused(401, 'bad_token', 'Zły token telefonu. Sparuj go jeszcze raz: piwnica-dashboard phone.')
 
     def status(self):
-        return {'ok': True, 'name': 'Wise One', 'model': self.default(),
-                'models': [{'id': m, 'label': label(m)} for m in dict.fromkeys([self.default(), *self.models()])]}
+        if self.wise and self.wise.lights and 'light' in self.wise._wanted() and not self.wise.lights.items:
+            self.wise.lights.look()
+        return {
+            'ok': True, 'name': 'Wise One', 'model': self.default(),
+            'models': [{'id': m, 'label': label(m)} for m in dict.fromkeys([self.default(), *self.models()])],
+            'stt': bool(self.transcriber and self.transcriber.available()),
+            'homeActions': list(self.wise.can()) if self.wise else [],
+        }
+
+    def _stage_home_actions(self, raw_list, now):
+        """Validates proposed desktop/home actions, logs them in wise-one-actions.jsonl and stores them by id
+        until the owner taps the confirmation button on the phone."""
+        if not self.wise or not raw_list:
+            return []
+        kinds = self.wise.can()
+        projects, repos = self.wise._projects(), self.wise._repos()
+        lights = self.wise.lights.items if self.wise.lights else ()
+        topics = self.wise._topics()
+        inbox = self.sec.get('task_project', 'Inbox')
+        out = []
+        with self.pending_lock:
+            self.pending = {k: v for k, v in self.pending.items() if v[1] > now}
+            for raw in raw_list[:HOME_ACTIONS_MAX]:
+                a, why = actions.check(raw, now, kinds, projects, repos, inbox, lights, topics)
+                self.seq += 1
+                aid = f'p-{int(now)}-{self.seq}'
+                if why:
+                    self.wise._trace('refused', aid, now, kind=str(raw.get('kind'))[:20], why=why,
+                                     text=actions.clean(raw.get('text'), actions.TEXT_MAX), where=WHERE)
+                    continue
+                if not self.wise._trace('proposed', aid, now, kind=a['kind'], text=a['text'], where=WHERE,
+                                        **{k: a[k] for k in ('more', 'project', 'repo', 'model', 'light', 'state') if a.get(k)},
+                                        **({'due': a['at']} if 'at' in a else {})):
+                    continue
+                if len(self.pending) >= PENDING_MAX:
+                    oldest = min(self.pending, key=lambda k: self.pending[k][1])
+                    self.pending.pop(oldest, None)
+                self.pending[aid] = (a, now + PENDING_TTL)
+                mlabel = self.wise.models[a['model']]['label'] if a.get('model') in self.wise.models else ''
+                out.append({
+                    'id': aid, 'kind': a['kind'], 'title': actions.NAMES[a['kind']],
+                    'summary': actions.details(a, now, mlabel),
+                    'buttonLabel': BUTTON_LABELS.get(a['kind'], '▶ Wykonaj'),
+                })
+        return out
 
     def talk(self, doc):
         if not isinstance(doc, dict):
@@ -207,8 +289,12 @@ class Phone:
         model = _text(doc, 'model', 80) or self.default()
         if model not in self.models() and model != self.default():
             raise Refused(400, 'unknown_model', f'Nie znam modelu {model}.')
-        place = Place(WHERE, RULES + (f'\nŚciąga aplikacji:\n{rules}\n' if rules else ''),
-                      [f'Co pokazuje teraz telefon:\n{context}'] if context else [], SHAPE, model, TEXT_MAX)
+        if self.wise and self.wise.lights and 'light' in self.wise._wanted():
+            self.wise.lights.look()
+        kinds = self.wise.can() if self.wise else ()
+        full_rules = RULES + home_rules(kinds) + (f'\nŚciąga aplikacji:\n{rules}\n' if rules else '')
+        place = Place(WHERE, full_rules, [f'Co pokazuje teraz telefon:\n{context}'] if context else [],
+                      phone_shape(kinds), model, TEXT_MAX)
         if not self.one.acquire(blocking=False):
             raise Refused(429, 'busy', 'Jeszcze odpowiadam na poprzednie pytanie.')
         try:
@@ -218,8 +304,55 @@ class Phone:
         if not r['text']:
             who = 'Gemini' if talk.is_agy(model) else 'Claude'
             raise Refused(503, 'no_answer', f'{who} nie odpowiedział: {r["error"]}')
-        return {'ok': True, 'text': r['text'], 'mood': r['mood'], 'actions': r['actions'][:ACTIONS_MAX], 'note': r['note'],
-                'model': r['model'], 'ms': r['ms']}
+        raw_home = list(r.get('home_actions') or ())
+        if not raw_home and isinstance(r.get('action'), dict):
+            raw_home = [r['action']]
+        staged = self._stage_home_actions(raw_home, self.clock())
+        return {'ok': True, 'text': r['text'], 'mood': r['mood'], 'actions': r['actions'][:ACTIONS_MAX],
+                'homeActions': staged, 'note': r['note'], 'model': r['model'], 'ms': r['ms']}
+
+    def act(self, doc):
+        """Executes a single pre-validated home action after the owner tapped its confirmation button."""
+        if not isinstance(doc, dict):
+            raise Refused(400, 'bad_request', 'Zapytanie ma być obiektem JSON.')
+        aid = _text(doc, 'id', 80)
+        if not aid:
+            raise Refused(400, 'bad_request', 'Brak pola id.')
+        if not self.wise:
+            raise Refused(503, 'no_home', 'Akcje domowe nie są tutaj podpięte.')
+        now = self.clock()
+        with self.pending_lock:
+            item = self.pending.pop(aid, None)
+        if item is None or item[1] <= now:
+            raise Refused(404, 'unknown_action', 'Ta propozycja wygasła albo została już wykonana.')
+        res = self.wise.execute_confirmed(item[0], aid, now=now, where=WHERE)
+        if not res['ok']:
+            raise Refused(502, 'action_failed', res['message'])
+        return {'ok': True, 'message': res['message']}
+
+    def transcribe(self, data, content_type=''):
+        """Local faster-whisper transcription of a short audio clip from the owner's phone."""
+        if not self.transcriber or not self.transcriber.available():
+            raise Refused(503, 'stt_off', 'Lokalna transkrypcja nie jest uruchomiona na tym komputerze.')
+        if not data or len(data) < 64:
+            raise Refused(400, 'bad_request', 'Nagranie jest puste.')
+        if len(data) > AUDIO_MAX:
+            raise Refused(413, 'too_big', 'Za duże nagranie.')
+        ct = (content_type or '').lower()
+        suffix = '.m4a' if ('mp4' in ct or 'm4a' in ct) else '.ogg' if 'ogg' in ct else '.webm' if 'webm' in ct else '.wav'
+        if not self.stt_lock.acquire(blocking=False):
+            raise Refused(429, 'busy', 'Jeszcze rozpoznaję poprzednie nagranie.')
+        try:
+            r = self.transcriber.transcribe(data, suffix=suffix)
+        finally:
+            self.stt_lock.release()
+        if r.get('error'):
+            raise Refused(503, 'stt_error', f'Błąd transkrypcji: {r["error"]}')
+        return {'ok': True, 'text': r['text'], 'ms': r['ms']}
+
+    def release(self):
+        if self.transcriber:
+            self.transcriber.release()
 
     # -- the server --------------------------------------------------------------------------------------
 
@@ -250,6 +383,8 @@ class Phone:
     def close(self):
         """Waits for nothing: the thread lets go of the port within Server.timeout."""
         self.closed.set()
+        if self.transcriber:
+            self.transcriber.close()
 
 
 class Server(ThreadingHTTPServer):
@@ -297,17 +432,25 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({'/wise-one/status': lambda: self.server.phone.status()})
 
     def do_POST(self):
-        self.reply({'/wise-one/talk': lambda: self.server.phone.talk(self.body())})
+        self.reply({
+            '/wise-one/talk': lambda: self.server.phone.talk(self.body()),
+            '/wise-one/act': lambda: self.server.phone.act(self.body()),
+            '/wise-one/transcribe': lambda: self.server.phone.transcribe(
+                self.raw_body(AUDIO_MAX), self.headers.get('Content-Type') or ''),
+        })
 
-    def body(self):
+    def raw_body(self, limit):
         try:
             size = int(self.headers.get('Content-Length') or '')
         except ValueError:
             raise Refused(411, 'bad_request', 'Brak długości zapytania.') from None
-        if not 0 <= size <= BODY_MAX:
+        if not 0 <= size <= limit:
             raise Refused(413, 'too_big', 'Za duże zapytanie.')
+        return self.rfile.read(size)
+
+    def body(self):
         try:
-            return json.loads(self.rfile.read(size))
+            return json.loads(self.raw_body(BODY_MAX))
         except ValueError:
             raise Refused(400, 'bad_request', 'Zapytanie nie jest poprawnym JSON.') from None
 

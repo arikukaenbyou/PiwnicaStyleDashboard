@@ -40,7 +40,10 @@ class TestSmall(unittest.TestCase):
         self.assertFalse(any(map(phone.private, ('8.8.8.8', '0.0.0.0', 'x', ''))))
 
     def test_the_name_of_a_model(self):
-        self.assertEqual([phone.label(m) for m in phone.MODELS], ['Sonnet 5.6', 'Opus 5.6', 'Haiku 5.5', 'Fable 5.2'])
+        self.assertEqual([phone.label(m) for m in phone.MODELS], [
+            'Gemini 4 Neon (low)', 'Gemini 4 Neon (medium)', 'Gemini 4 Neon (high)',
+            'Sonnet 5.6', 'Opus 5.6', 'Haiku 5.5', 'Fable 5.2',
+        ])
         self.assertEqual(phone.label('claude-opus-6'), 'Opus 6')
         self.assertEqual(phone.label('gemini-4-neon-low'), 'Gemini 4 Neon (low)')
         self.assertEqual(phone.label('gemini-4-neon'), 'Gemini 4 Neon')

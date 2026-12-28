@@ -34,7 +34,7 @@ import time
 
 from . import actions, context, rhythm
 from . import triage as triage_mod
-from .collect import home, vikunja
+from .collect import genesis, home, vikunja
 from .when import at_clock, fmt_when, slot_time
 
 FOREVER = 4102444800  # 2100-01-01: "do not ask about this again" (until its signature changes)
@@ -55,6 +55,7 @@ NO_TRACE = ' Tego wyniku nie udało się zapisać w dzienniku.'
 DEFAULT_MODELS = {
     'sonnet': {'provider': 'claudeAgent', 'model': 'claude-sonnet-5-6', 'effort': 'medium', 'label': 'Sonnet 5.6'},
     'opus': {'provider': 'claudeAgent', 'model': 'claude-opus-5-6', 'effort': 'high', 'label': 'Opus 5.6'},
+    'neon': {'provider': 'antigravity', 'model': 'gemini-4-neon', 'option': 'thought_level=high', 'label': 'Gemini 4 Neon'},
 }
 
 
@@ -164,8 +165,9 @@ def brief(task, model_label, reason):
 
 def start_command(t3, task, spec, base):
     title = task['title'] if task.get('order') else f'#{task["id"]} {task["title"]}'
+    opt = spec.get('option') or f'effort={spec.get("effort", "medium")}'
     return [t3, 'thread', 'start', task['path'], '-', '--title', title[:120],
-            '--provider', spec['provider'], '--model', spec['model'], '--option', f'effort={spec["effort"]}',
+            '--provider', spec['provider'], '--model', spec['model'], '--option', opt,
             '--worktree', base, '--branch', f'wise-one/{task["id"]}', '--json']
 
 
@@ -212,7 +214,7 @@ class WiseOne:
     """Decides what Wise One asks next and what an answer does."""
 
     def __init__(self, sec, path=None, clock=time.time, log=print, spawn=in_thread, triager=None, launcher=None,
-                 front=context.front_app, talker=None, tasker=None, journal=None, lights=None):
+                 front=context.front_app, talker=None, tasker=None, journal=None, lights=None, gen=None):
         self.sec = sec or {}
         self.path = path or state_path()
         self.clock, self.log, self.spawn = clock, log, spawn
@@ -224,6 +226,8 @@ class WiseOne:
             self.sec.get('vikunja_url'), vikunja.read_token(self.sec.get('token_file')), a['project_id'], a['text'],
             '\n'.join(x for x in (a['more'], f'Dodane przez Wise One z pulpitu, {time.strftime("%Y-%m-%d %H:%M")}.') if x)))
         self.lights = lights or home.Lights.from_config(self.sec)  # None = no Home Assistant
+        self.genesis = gen if gen is not None else (
+            genesis.Genesis(self.sec['genesis']) if self.sec.get('genesis') else None)
         self.journal = journal or actions.Journal(os.path.join(os.path.dirname(self.path), 'wise-one-actions.jsonl'))
         self.talking = None  # what the owner said, while the answer is on its way
         self.heard = []  # said meanwhile, oldest first
@@ -678,12 +682,15 @@ class WiseOne:
     def _wanted(self):
         return [k for k in actions.KINDS if k in (self.sec.get('talk_actions', actions.KINDS) or ())]
 
+    def _topics(self):
+        return self.genesis.topic_names() if self.genesis else []
+
     def can(self):
         """The kinds of action she may propose right now: [wise_one] talk_actions, a task only once the names
         of Vikunja's projects are known, a thread only with a repo to start it in, a light only while Home
-        Assistant says which there are."""
+        Assistant says which there are, a genesis_note when Genesis topics are known."""
         there = {'remind': lambda: True, 'task': self._projects, 'thread': self._repos,
-                 'light': lambda: self.lights and self.lights.items}
+                 'light': lambda: self.lights and self.lights.items, 'genesis_note': self._topics}
         return [k for k in self._wanted() if there[k]()]
 
     def choices(self, now):
@@ -698,6 +705,8 @@ class WiseOne:
             out += [f'- {x["id"]}: {actions.light_name(x)}, {actions.STATES[x["state"]]}' for x in self.lights.items]
         elif self.lights and self.lights.error and 'light' in self._wanted():
             out.append(f'Światła w domu (Home Assistant): brak danych, {self.lights.error}. Teraz ich nie przełączysz.')
+        if 'genesis_note' in on:
+            out.append('Wątki Genesis do notatek: ' + ', '.join(self._topics()[:40]) + '.')
         return out + actions.lines(self.journal, now)
 
     def _trace(self, what, aid, now, **fields):
@@ -720,7 +729,8 @@ class WiseOne:
         note, a, why, aid = r.get('note'), None, None, f'{int(now)}-{self.seq + 1}'
         if r.get('action'):
             a, why = actions.check(r['action'], now, self.can(), self._projects(), self._repos(),
-                                   self.sec.get('task_project', 'Inbox'), self.lights.items if self.lights else ())
+                                   self.sec.get('task_project', 'Inbox'), self.lights.items if self.lights else (),
+                                   self._topics())
             if why:
                 self._trace('refused', aid, now, kind=str(r['action'].get('kind'))[:20], why=why,
                             text=actions.clean(r['action'].get('text'), actions.TEXT_MAX))
@@ -757,7 +767,7 @@ class WiseOne:
         elif choice == 'yes':
             if self._trace('yes', aid, now, kind=a['kind'], text=a['text'], **({'model': a['model']} if 'model' in a else {})):
                 {'remind': self._do_remind, 'task': self._do_task, 'thread': self._do_thread,
-                 'light': self._do_light}[a['kind']](a, aid, now)
+                 'light': self._do_light, 'genesis_note': self._do_genesis_note}[a['kind']](a, aid, now)
             else:
                 self._told(a['kind'], 'Nie zrobiłam tego: nie mogę zapisać dziennika.', now, ok=False)
         else:
@@ -842,6 +852,112 @@ class WiseOne:
                 self.on_change()
 
         self.spawn(work)
+
+    def _do_genesis_note(self, a, aid, now):
+        self._wait_for(aid, 'genesis_note', 'Zapisuję w Genesis…', now)
+
+        def work():
+            try:
+                r = self.genesis.add_note(a['project'], a['text']) if self.genesis else {'error': 'brak genesis'}
+            except Exception as e:  # noqa: BLE001
+                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+            with self.lock:
+                self.reload_if_changed()
+                if r.get('ok'):
+                    self._finish(aid, 'genesis_note', True, f'Dopisane do Genesis ({a["project"]}): {a["text"]}')
+                else:
+                    self._finish(aid, 'genesis_note', False,
+                                 f'Nie udało się dopisać do Genesis ({a["project"]}): {r.get("error")}.', error=r.get('error'))
+            self.log(f'piwnica-dashboard: wise one genesis_note {a["project"]}: {r.get("error") or "ok"}')
+            if self.on_change:
+                self.on_change()
+
+        self.spawn(work)
+
+    def execute_confirmed(self, a, aid, now=None, where=None):
+        """Runs a pre-validated proposal synchronously (for the phone's /wise-one/act tap) with full journal trace.
+        Returns {'ok': bool, 'message': str}."""
+        now = self.clock() if now is None else now
+        kind = a['kind']
+        extra = {'where': where} if where else {}
+        if not self._trace('yes', aid, now, kind=kind, text=a['text'],
+                           **({'model': a['model']} if 'model' in a else {}), **extra):
+            return {'ok': False, 'message': 'Nie zrobiono: nie mogę zapisać dziennika.'}
+        if kind == 'remind':
+            with self.lock:
+                self.reload_if_changed()
+                entry = {'id': aid, 'text': a['text'], 'at': a['at'], 'set': now}
+                if len(self.st['reminders']) >= MAX_REMINDERS:
+                    why = f'czeka już {MAX_REMINDERS} przypomnień'
+                    self._trace('failed', aid, now, kind=kind, error=why, **extra)
+                    return {'ok': False, 'message': f'Nie zapisano przypomnienia: {why}.'}
+                self.st['reminders'].append(entry)
+                if not self.save():
+                    self.st['reminders'] = [m for m in self.st['reminders'] if m is not entry]
+                    self._trace('failed', aid, now, kind=kind, error='state', **extra)
+                    return {'ok': False, 'message': 'Nie zapisano przypomnienia: błąd zapisu stanu.'}
+            self._trace('done', aid, now, kind=kind, **extra)
+            return {'ok': True, 'message': f'Przypomnienie zapisane na {actions.when_exactly(a["at"], now)}.'}
+        if kind == 'light':
+            on = a['state'] == 'on'
+            try:
+                r = self.lights.turn(a['light'], on) if self.lights else {'error': 'brak Home Assistant'}
+            except Exception as e:  # noqa: BLE001
+                r = {'error': f'{type(e).__name__}: {e}'[:120], 'sent': True}
+            if r.get('ok'):
+                self._trace('done', aid, now, kind=kind, **extra)
+                return {'ok': True, 'message': f'{"Zapalone" if on else "Zgaszone"}: {a["text"]}.'}
+            self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
+            return {'ok': False, 'message': f'Nie udało się przełączyć „{a["text"]}”: {r.get("error")}.'}
+        if kind == 'task':
+            try:
+                r = self.tasker(a)
+            except Exception as e:  # noqa: BLE001
+                r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
+            if r.get('id'):
+                self._trace('done', aid, now, kind=kind, task=r['id'], **extra)
+                return {'ok': True, 'message': f'Dodane do Vikunji: #{r["id"]} „{a["text"]}” ({a["project"]}).'}
+            self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
+            return {'ok': False, 'message': f'Nie udało się dodać do Vikunji: {r.get("error")}.'}
+        if kind == 'genesis_note':
+            try:
+                r = self.genesis.add_note(a['project'], a['text']) if self.genesis else {'error': 'brak genesis'}
+            except Exception as e:  # noqa: BLE001
+                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+            if r.get('ok'):
+                self._trace('done', aid, now, kind=kind, project=a['project'], **extra)
+                return {'ok': True, 'message': f'Dopisane do Genesis ({a["project"]}): {a["text"]}'}
+            self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
+            return {'ok': False, 'message': f'Błąd Genesis ({a["project"]}): {r.get("error")}.'}
+        if kind == 'thread':
+            tid = f'polecenie-{time.strftime("%Y%m%d-%H%M%S", time.localtime(now))}'
+            at = max(a.get('at', now), now)
+            spec = self.models[a['model']]
+            if at > now:
+                with self.lock:
+                    self.reload_if_changed()
+                    self._schedule({'id': tid, 'title': a['text'], 'repo': a['repo'], 'path': a['path']},
+                                   a['model'], '', at, now, order=a['more'], aid=aid)
+                    if not self.save():
+                        self.st['scheduled'] = [s for s in self.st['scheduled'] if s['id'] != tid]
+                        self._trace('failed', aid, now, kind=kind, error='state', **extra)
+                        return {'ok': False, 'message': 'Nie zaplanowano wątku: błąd zapisu stanu.'}
+                return {'ok': True, 'message': f'Zaplanowano wątek „{a["text"]}” ({spec["label"]}) na {actions.when_exactly(at, now)}.'}
+            task = {'id': tid, 'title': a['text'], 'repo': a['repo'], 'path': a['path'], 'order': a['more']}
+            try:
+                r = self.launcher(task, spec, '')
+            except Exception as e:  # noqa: BLE001
+                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+            if r.get('thread'):
+                with self.lock:
+                    self.reload_if_changed()
+                    self.st['launched'].append({'task': tid, 'thread': r['thread'], 'model': spec['model'], 'at': now})
+                    self.save()
+                self._trace('done', aid, now, kind=kind, thread=r['thread'], **extra)
+                return {'ok': True, 'message': f'Ruszył wątek w T3 ({a["repo"]}, {spec["label"]}): „{a["text"]}”.'}
+            self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
+            return {'ok': False, 'message': f'Nie udało się odpalić wątku w T3: {r.get("error")}.'}
+        return {'ok': False, 'message': f'Nieznana akcja: {kind}.'}
 
     def _do_thread(self, a, aid, now):
         """A start like the ones for Vikunja's tasks, only that its "go" is this click."""

@@ -282,9 +282,15 @@ To zwykłe HTTP: portu nie przekierowuje się do internetu.
 {
   "ok": true, "name": "Wise One", "model": "claude-sonnet-5-6",
   "models": [
-    {"id": "claude-sonnet-5-6", "label": "Sonnet 5.6"}, {"id": "claude-opus-5-6", "label": "Opus 5.6"},
-    {"id": "claude-haiku-5-5", "label": "Haiku 5.5"}, {"id": "claude-fable-5-2", "label": "Fable 5.2"}
-  ]
+    {"id": "claude-sonnet-5-6", "label": "Sonnet 5.6"},
+    {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (low)"},
+    {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (medium)"},
+    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (high)"},
+    {"id": "claude-opus-5-6", "label": "Opus 5.6"},
+    {"id": "claude-haiku-5-5", "label": "Haiku 5.5"},
+    {"id": "claude-fable-5-2", "label": "Fable 5.2"}
+  ],
+  "stt": false, "homeActions": []
 }
 ```
 
@@ -310,16 +316,28 @@ z pulpitem.
 {
   "ok": true, "text": "Proponuję jutro o 18.", "mood": "happy",
   "actions": [{"kind": "add_quest", "line": "jutro o 18 pranie 15m #dom"}],
+  "homeActions": [],
   "note": null, "model": "claude-sonnet-5-6", "ms": 2400
 }
 ```
 
-`actions[]` to propozycje modelu, najwyżej 8. Sprawdza je i wykonuje aplikacja, każdą po dotknięciu. `note` mówi, co
-odpowiedź zmieniła w trwałej pamięci. `model` bywa inny niż wybrany, gdy tygodniowy limit jest bliski (`limit_gate`).
+`actions[]` to propozycje akcji w samej aplikacji, najwyżej 8. `homeActions[]` to zweryfikowane propozycje
+akcji domowych i T3 Code (`remind`, `task`, `thread`, `light`, `genesis_note`), najwyżej 4, zapisane po stronie
+komputera z 15-minutowym czasem ważności. Zatwierdzenie dotknięciem na telefonie wysyła `POST /wise-one/act` z
+`{"id": "<id>"}` (jednorazowe wykonanie, z pełnym wpisem w `wise-one-actions.jsonl`).
+
+`POST /wise-one/transcribe` przyjmuje krótkie nagranie audio (WAV/M4A/OGG/WEBM, do 4 MiB) z telefonu,
+rozpoznaje je lokalnie przez `faster-whisper` (`stt.py`) i zwraca `{"ok": true, "text": "…", "ms": 2300}`
+(nagranie jest kasowane natychmiast po transkrypcji). `GET /wise-one/status` podaje dodatkowo `stt: true|false`
+oraz listę aktywnych `homeActions[]`.
+
+`note` mówi, co odpowiedź zmieniła w trwałej pamięci. `model` bywa inny niż wybrany, gdy tygodniowy limit jest
+bliski (`limit_gate`) albo zadziała zapasowy dostawca (`talk_fallback`).
 
 Błąd to `{"ok": false, "error": "<słowo>", "message": "<zdanie po polsku>"}`: 400 `bad_request` albo `unknown_model`,
-401 `bad_token`, 403 `not_home`, 404 `not_found`, 411 i 413 za duże zapytanie albo bez długości, 429 `busy` (jedno
-pytanie naraz), 503 `no_answer` (Claude nie odpowiedział), 500 `internal`.
+401 `bad_token`, 403 `not_home`, 404 `not_found` albo `unknown_action`, 411 i 413 za duże zapytanie albo bez długości,
+429 `busy` (jedno pytanie albo transkrypcja naraz), 502 `action_failed`, 503 `no_answer` / `stt_off` / `stt_error`,
+500 `internal`.
 
 ## Vikunja
 
