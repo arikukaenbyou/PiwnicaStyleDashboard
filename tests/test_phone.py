@@ -163,6 +163,12 @@ class TestServer(Served):
         r.read()
         self.assertEqual(r.getheader('Connection'), 'close')
 
+    def test_voice_mode_adds_concise_voice_rules(self):
+        code, _ = self.http('/wise-one/talk', {'said': 'Jak tam dzień?', 'voice': True})
+        self.assertEqual(code, 200)
+        self.assertIn('Tryb rozmowy głosowej', self.calls[-1].system)
+        self.assertEqual(self.http('/wise-one/talk', {'said': 'Hej', 'voice': 'tak'})[0], 400)
+
     def test_requests_that_make_no_sense(self):
         for doc in ({}, {'said': '  '}, {'said': 5}, [], {'said': 'hej', 'context': {}}, {'said': 'hej', 'model': 'gpt'}):
             self.assertEqual(self.http('/wise-one/talk', doc)[0], 400, doc)

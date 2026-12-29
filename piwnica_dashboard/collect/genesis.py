@@ -64,6 +64,7 @@ class Genesis:
         self.retry_at = 0.0
         self.cached = {'sessions': [], 'topics': [], 'error': None}
         self.shows = {}  # topic -> (at, [lines])
+        self._refreshing = False
 
     def _bin(self):
         return program(self.exe)
@@ -81,31 +82,57 @@ class Genesis:
             return None, err[:120]
         return p.stdout, None
 
-    def snapshot(self):
-        """{'sessions': [...], 'topics': [...], 'error': str|None}; cached for CACHE_TTL s."""
+    def _refresh(self):
         now = self.clock()
+        st_out, st_err = self._exec(['status'])
+        tp_out, tp_err = self._exec(['topic', 'list'])
+        if st_err and tp_err:
+            with self.lock:
+                res = {'sessions': self.cached['sessions'], 'topics': self.cached['topics'], 'error': st_err}
+                self.cached, self.retry_at = res, now + FAIL_TTL
+                return dict(res)
+        with self.lock:
+            res = {
+                'sessions': parse_status(st_out) if not st_err else self.cached['sessions'],
+                'topics': parse_topics(tp_out) if not tp_err else self.cached['topics'],
+                'error': None,
+            }
+            self.cached, self.at, self.retry_at = res, now, 0.0
+            return dict(res)
+
+    def snapshot(self, background=False):
+        """{'sessions': [...], 'topics': [...], 'error': str|None}; cached for CACHE_TTL s.
+        When `background=True` and a warm snapshot exists, returns it at once and refreshes on a daemon thread."""
+        now = self.clock()
+        start_bg = False
         with self.lock:
             if self.at and now - self.at < CACHE_TTL:
                 return dict(self.cached)
             if self.retry_at and now < self.retry_at:
                 return dict(self.cached)
+            if background and self.at:
+                if not self._refreshing:
+                    self._refreshing = True
+                    start_bg = True
+                warm = dict(self.cached)
+            else:
+                warm = None
+        if warm is not None:
+            if start_bg and self._bin():
+                def _bg():
+                    try:
+                        self._refresh()
+                    finally:
+                        with self.lock:
+                            self._refreshing = False
+                threading.Thread(target=_bg, name='wise-one-genesis', daemon=True).start()
+            elif start_bg:
+                with self.lock:
+                    self._refreshing = False
+            return warm
         if not self._bin():
             return {'sessions': [], 'topics': [], 'error': None}  # not installed on this machine
-        st_out, st_err = self._exec(['status'])
-        tp_out, tp_err = self._exec(['topic', 'list'])
-        if st_err and tp_err:
-            res = {'sessions': self.cached['sessions'], 'topics': self.cached['topics'], 'error': st_err}
-            with self.lock:
-                self.cached, self.retry_at = res, now + FAIL_TTL
-            return dict(res)
-        res = {
-            'sessions': parse_status(st_out) if not st_err else self.cached['sessions'],
-            'topics': parse_topics(tp_out) if not tp_err else self.cached['topics'],
-            'error': None,
-        }
-        with self.lock:
-            self.cached, self.at, self.retry_at = res, now, 0.0
-        return dict(res)
+        return self._refresh()
 
     def topic_names(self):
         return [t['topic'] for t in self.snapshot()['topics']]
@@ -161,11 +188,11 @@ def mentioned_topics(said, topics):
     return found
 
 
-def facts(gen, said=''):
+def facts(gen, said='', background=True):
     """Short Polish lines for talk.py from Genesis status + topic list (+ details for mentioned topics)."""
     if gen is None:
         return []
-    snap = gen.snapshot()
+    snap = gen.snapshot(background=background)
     out = []
     if snap.get('error') and not snap['sessions'] and not snap['topics']:
         return [f'Genesis (koordynacja projektów): brak danych ({snap["error"]}).']

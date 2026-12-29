@@ -302,6 +302,7 @@ To zwykłe HTTP: portu nie przekierowuje się do internetu.
 | `rules` | tekst, do 12 000 znaków | ściąga aplikacji: jak działa i jak zapisywać jej akcje; trafia do promptu systemowego |
 | `context` | tekst, do 16 000 znaków | co pokazuje telefon; trafia do wiadomości jako dane. Bez modułu „Życie”: pilnuje tego aplikacja |
 | `model` | tekst | jeden z `models[].id`; puste = `model` ze statusu |
+| `voice` | bool (opcjonalne) | `true` w rozmowie głosowej: krótsze, naturalne odpowiedzi (1–2 zdania do przeczytania na głos) |
 
 Dłuższy tekst jest przycinany. Historii rozmowy telefon nie wysyła: Wise One ma ją w swoim dzienniku, wspólnym
 z pulpitem.

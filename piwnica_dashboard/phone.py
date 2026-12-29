@@ -84,6 +84,12 @@ Pola odpowiedzi:
 """
 
 
+VOICE_RULES = (
+    '\nTryb rozmowy głosowej: odpowiadaj naturalnie i zwięźle (1-2 krótkie zdania do przeczytania na głos), '
+    'bez list punktowanych i zbędnych wstępów, chyba że właściciel prosi o szczegóły.\n'
+)
+
+
 def home_rules(kinds):
     if not kinds:
         return ''
@@ -286,13 +292,19 @@ class Phone:
         if not said:
             raise Refused(400, 'bad_request', 'Brak pola said.')
         rules, context = _text(doc, 'rules', RULES_MAX), _text(doc, 'context', CONTEXT_MAX)
+        voice_raw = doc.get('voice')
+        if voice_raw not in (None, True, False):
+            raise Refused(400, 'bad_request', 'Pole voice ma być wartością logiczną.')
+        voice = bool(voice_raw)
         model = _text(doc, 'model', 80) or self.default()
         if model not in self.models() and model != self.default():
             raise Refused(400, 'unknown_model', f'Nie znam modelu {model}.')
         if self.wise and self.wise.lights and 'light' in self.wise._wanted():
-            self.wise.lights.look()
+            look = getattr(self.wise.lights, 'look_async', self.wise.lights.look)
+            look()
         kinds = self.wise.can() if self.wise else ()
-        full_rules = RULES + home_rules(kinds) + (f'\nŚciąga aplikacji:\n{rules}\n' if rules else '')
+        full_rules = (RULES + (VOICE_RULES if voice else '') + home_rules(kinds)
+                      + (f'\nŚciąga aplikacji:\n{rules}\n' if rules else ''))
         place = Place(WHERE, full_rules, [f'Co pokazuje teraz telefon:\n{context}'] if context else [],
                       phone_shape(kinds), model, TEXT_MAX)
         if not self.one.acquire(blocking=False):
