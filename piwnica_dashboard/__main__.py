@@ -412,7 +412,7 @@ def cmd_talk(args, cfg):
 
 
 def cmd_phone(args, cfg):
-    """The token for the owner's phone, as a QR code the Companion app opens; --new makes another one."""
+    """The token for the owner's phone (or voice station with --stacja), as a QR code the Companion app opens."""
     import shutil
     import subprocess
 
@@ -423,15 +423,23 @@ def cmd_phone(args, cfg):
         print('piwnica-dashboard: set [wise_one] phone_listen to the address of this computer on the home network first',
               file=sys.stderr)
         return 1
-    had = phone.read_token(sec)
-    token = phone.new_token(sec) if args.new or not had else had
+    stacja = bool(getattr(args, 'stacja', False))
+    read_fn = phone.read_station_token if stacja else phone.read_token
+    new_fn = phone.new_station_token if stacja else phone.new_token
+    path_fn = phone.station_token_path if stacja else phone.token_path
+    had = read_fn(sec)
+    token = new_fn(sec) if args.new or not had else had
     url = f'http://{at[0]}:{at[1]}'
+    link = phone.pair_link(url, token, role='stacja' if stacja else None)
     if shutil.which('qrencode'):  # on stdin: the token stays off the command line
-        subprocess.run(['qrencode', '-t', 'ansiutf8', '-m', '2'], input=phone.pair_link(url, token).encode(), check=False)
-        print('Scan it with the camera of the phone that has the Companion app. It is a key: show it to nobody.')
+        subprocess.run(['qrencode', '-t', 'ansiutf8', '-m', '2'], input=link.encode(), check=False)
+        kind = 'Wise One Stacja' if stacja else 'the Companion app'
+        print(f'Scan it with the camera of the phone that has {kind}. It is a key: show it to nobody.')
     else:
         print('(install qrencode to get a QR code)')
-    print(f'address: {url}\ntoken:   {phone.token_path(sec)}' + (' (new, the old one is out)' if args.new and had else ''))
+    print(f'address: {url}\ntoken:   {path_fn(sec)}'
+          + (' (stacja: no restarts/builds)' if stacja else '')
+          + (' (new, the old one is out)' if args.new and had else ''))
     return 0
 
 
@@ -548,6 +556,8 @@ def main(argv=None):
     tk.add_argument('--forget', type=int, metavar='N', help='drop remembered thing number N (see --memory)')
     ph = sub.add_parser('phone', help='let your phone talk to the character: the token as a QR code')
     ph.add_argument('--new', action='store_true', help='make a new token, the phone that has the old one is locked out')
+    ph.add_argument('--stacja', action='store_true',
+                    help='separate token for Wise One Stacja (revocable on its own, no server restarts or build reruns)')
     sc = sub.add_parser('screenshot', help='render one frame to a PNG (no window needed)')
     sc.add_argument('out')
     sc.add_argument('--size', default='1200x1920')

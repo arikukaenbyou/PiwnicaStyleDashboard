@@ -395,6 +395,16 @@ class TestDoing(Tmp):
         self.assertTrue(w.cancel(rid))
         self.assertFalse(w.cancel(rid))
 
+    def test_desktop_auto_action_runs_immediately_and_supports_undo(self):
+        w = self.make(auto_actions=['remind'])
+        q = self.ask(w, {'kind': 'remind', 'text': 'pranie', 'at': '+1h'})
+        self.assertEqual(len(w.st['reminders']), 1)
+        self.assertIn(['undo', 'Cofnij'], q['choices'])
+        self.assertIn('Przypomnienie zapisane', q['note'])
+        w.answer(q['id'], 'undo')
+        self.assertEqual(w.st['reminders'], [])
+        self.assertIn('undone', self.trail())
+
 
 class TestPrompt(unittest.TestCase):
     def test_the_schema_and_the_rules_name_only_what_can_be_done(self):

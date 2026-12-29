@@ -79,7 +79,7 @@ SCHEMA = {
     'additionalProperties': False,
 }
 EMPTY = {'text': None, 'mood': 'neutral', 'remember': [], 'forget': [], 'action': None, 'error': None, 'ms': None, 'cost': None,
-         'actions': [], 'home_actions': [], 'note': None}  # note: what the answer changed in her memory, shown under it
+         'actions': [], 'home_actions': [], 'note': None, 'requested_model': None, 'fallback_reason': None}  # note: what the answer changed in her memory, shown under it
 FORGET_MAX = 5  # remembered things one answer may drop
 NO_ANSWER = 'pusta odpowiedź'  # the reason when the CLI gave none of its own
 TIRED = 'Na dziś wystarczy rozmów: doszłyśmy do dziennego limitu (talk_daily w konfiguracji).'
@@ -790,7 +790,10 @@ class Talker:
         today = sum(1 for e in past if time.strftime('%Y-%m-%d', time.localtime(e.get('at') or 0)) == day)
         if today >= int(self.sec.get('talk_daily', 200)):
             return dict(EMPTY, text=TIRED, mood='sleepy', model=None)
+        asked = (place and place.model) or self._live('talk_model', 'claude-sonnet-5-6')
         tools, model, kinds = self.tools(), self.model(place and place.model), tuple(self.kinds())
+        requested_model = asked if model != asked else None
+        fallback_reason = 'limit' if model != asked else None
         last = max(0, int(self.sec.get('talk_history', 8)))
         recent = past[-last:] if last else []
         # her memory on the server: the freshest it gives within its time limit, else the last one known
@@ -814,11 +817,15 @@ class Talker:
                 r2 = self._ask_one(spare, msg, tools, shared, kinds, place)
                 if r2['text']:
                     r, model = r2, spare
+                    requested_model = asked
+                    fallback_reason = 'error'
         except OSError as e:  # the private file could not be written
             r = dict(EMPTY, error=f'{type(e).__name__}: {e}'[:160])
         if not kinds:
             r['action'] = None
         r['model'] = model
+        r['requested_model'] = requested_model if model != asked else None
+        r['fallback_reason'] = fallback_reason if model != asked else None
         if r['text']:
             added, gone = [], []
             try:
