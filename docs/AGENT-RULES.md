@@ -41,8 +41,8 @@ Piszesz po polsku.
    (`genesis topic note`). Wznowienie starej rozmowy po wygaśnięciu cache wczytuje cały kontekst
    od nowa. W tygodniu audytu kosztowało to prawie połowę tokenów zapisu cache.
 9. **Wątki w T3 Code (audyt 2026-12-15, #1380).** Nowy temat to nowy wątek, a nie dopisek do starego.
-   Naraz pracują najwyżej 3–4 wątki: gdy przy starcie widzisz, że inne już pracują, mówisz to jednym zdaniem
-   i proponujesz w podpowiedzi `AskUserQuestion` start teraz albo zadanie w kolejce. Od drugiej kompakcji
+   Naraz pracuje najwyżej 8 wątków (decyzja właściciela 2027-01-01, po rozbudowie ariku-pc do 80 GB RAM; wcześniej 3–4):
+   gdy przy starcie pracuje już 8 innych, mówisz to jednym zdaniem i proponujesz w podpowiedzi `AskUserQuestion` start teraz albo zadanie w kolejce. Od drugiej kompakcji
    kontekstu w wątku po skończonym etapie proponujesz nowy wątek z przekazaniem (stan, decyzje, otwarte
    punkty z numerami zadań; przedtem `genesis topic note`). Ustaleń sprzed kompakcji nie odtwarzasz z pamięci
    streszczenia, tylko sprawdzasz w plikach, zadaniach i wątku genesis. Hook `genesis pilnuj` przypomina o tym sam.
@@ -53,23 +53,25 @@ Piszesz po polsku.
     przy którym siedzi właściciel, pytasz; domyślnie robisz to na felix-pc, w osobnym oknie albo bez interfejsu.
     Polecenie „przenieś”, „usuń”, „zastąp” wykonujesz dosłownie albo pytasz. Nie robisz po cichu łagodniejszej
     wersji (dowiązanie zamiast przeniesienia, kopia zamiast zastąpienia).
-12. **Podział pracy między komputerami (decyzja właściciela 2026-12-22, #1422).** Komputer, przy którym siedzi
-    właściciel (ariku-pc), zostaje lekki. Ciężka praca idzie tam, gdzie wskazuje tabela:
+12. **Podział pracy między komputerami (decyzja właściciela 2026-12-22, #1422; zmiana 2027-01-01).** Komputer, przy
+    którym siedzi właściciel (ariku-pc), ma 80 GB RAM i bierze też ciężką pracę (buildy, pełne testy, symulacje,
+    subagenci), ale **tylko gdy nie działa tam gra**, z niskim priorytetem (`nice -n 10`). Procesor ma nadal 12 wątków,
+    więc ciężkie kompilacje puszczasz po kolei. Gdy gra działa, ciężka praca idzie według tabeli albo pytasz:
 
     | Host | Bierze | Nie bierze |
     |---|---|---|
-    | ariku-pc | rozmowa, edycja, krótkie testy, Luneta (Linux, Arc), zrzuty scen | serie symulacji, pełne `check.sh`, wachlarze agentów |
+    | ariku-pc | rozmowa, edycja, testy, Luneta (Linux, Arc), zrzuty scen; bez gry także buildy, symulacje i wachlarze agentów | przy działającej grze: serie symulacji, pełne `check.sh`, wachlarze agentów |
     | felix-pc | buildy i testy Rust/Godot, symulacje, ffmpeg, grafiki, Resolve | niczego, gdy działa tam gra; okna tylko po pytaniu |
     | ariku2 (docelowo `warsztat`) | lekkie CI, RECON, zgrywanie płyt | ciężkie buildy, jedyne kopie danych |
     | ariku (Proxmox) | usługi całodobowe, CI i wdrożenia afterlife | buildy gier i nowe stałe usługi, dopóki nie przybędzie RAM-u |
 
-    - Długie polecenie (build, pełne testy, symulacja) w repo z tabeli hostów uruchamiasz przez
+    - Przy działającej grze długie polecenie (build, pełne testy, symulacja) w repo z tabeli hostów uruchamiasz przez
       `zdalnie -- <polecenie>` (repo `ariku-pc`, tabela `~/.config/ariku/hosty.json`). Idzie na migawce bieżącego
       drzewa razem z niezacommitowanymi zmianami, a wyjście i kod wracają do ciebie. Gdy host nie odpowiada,
       działa na nim gra albo brakuje miejsca, `zdalnie` samo uruchamia polecenie lokalnie z niskim priorytetem.
-    - Całego agenta albo wachlarz agentów, które nie potrzebują niewypchniętych zmian ani okna na pulpicie
+    - Przy działającej grze całego agenta albo wachlarz agentów, które nie potrzebują niewypchniętych zmian ani okna na pulpicie
       właściciela, uruchamiasz na hoście: `delegate_task` z `target.environmentId` (host `reachable`, gałąź wypchnięta).
-    - Hook `genesis pilnuj` po włączeniu (`GENESIS_PILNUJ_ZDALNIE=1`) zatrzymuje długie polecenie uruchomione
+    - Hook `genesis pilnuj` po włączeniu (`GENESIS_PILNUJ_ZDALNIE=gra`: tylko przy grze, `=1`: zawsze) zatrzymuje długie polecenie uruchomione
       wprost i podaje gotową komendę; świadomy wyjątek to przedrostek `LOKALNIE=1`.
     - Ile poszło poza ariku-pc: `zdalnie --raport`; stan hostów: `zdalnie --stan`.
 
