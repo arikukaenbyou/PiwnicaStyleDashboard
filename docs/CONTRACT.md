@@ -4,8 +4,10 @@ Po co: zmiana po drugiej stronie (ariku.pl, Luneta, Vikunja, Forgejo, dostawcy A
 Zmieniasz trasę albo pole z tego pliku, to najpierw sprawdź, co tu o nim napisane.
 
 Piwnica tylko czyta: zapytania HTTP z listy to `GET` i nic nie jest po drugiej stronie zmieniane. Wyjątki
-to łącze pamięci Wise One (`POST`, domyślnie wyłączone) i to, co właściciel zatwierdził kliknięciem „Tak”: nowe
-zadanie w Vikunji i przełączenie światła w Home Assistancie (sekcje niżej).
+to łącze pamięci Wise One (`POST`, domyślnie wyłączone) i akcje, o które właściciel poprosił Wise One: nowe albo
+zamknięte zadanie w Vikunji, przełączenie światła w Home Assistancie, ponowienie builda w Forgejo (sekcje niżej).
+Drobne z `[wise_one] auto_actions` dzieją się od razu z „Cofnij”, reszta dopiero po kliknięciu „Tak”;
+`auto_actions = []` znaczy, że każda czeka na kliknięcie.
 W jednym miejscu pytają Piwnicę inni: telefon właściciela, sekcja „Telefon: rozmowa z Wise One”.
 Pola spoza tabel są ignorowane, więc dodanie nowego niczego nie psuje. Przykłady w tym pliku mają wymyślone
 dane i są uruchamiane w `tests/test_contract.py` przez te same funkcje, które czytają prawdziwe odpowiedzi.
@@ -24,11 +26,12 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `POST /v1/audio/speech`, `GET /health` | serwer mowy na tym komputerze (`[wise_one] voice_url`, http albo gniazdo `unix:`) | brak | 60 s, `/health` 2 s | gdy Wise One czyta odpowiedź na głos (`voice = true`), raz na zdanie |
 | `GET /api/v1/tasks` | Vikunja | plik `[wise_one] token_file`, inaczej zmienna `VIKUNJA_API_TOKEN` | 10 s | Wise One 300 s, kowadło `[anvil] interval` 60 s; po błędach coraz rzadziej, do 1 h |
 | `GET /api/v1/tasks/{id}/comments` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One |
+| `GET /api/v1/tasks/{id}` | Vikunja | jak wyżej | 10 s | przed zamknięciem zadania albo cofnięciem nowego |
 | `GET /api/v1/projects` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One, najwyżej raz na godzinę |
 | `PUT /api/v1/projects/{id}/tasks` | Vikunja | jak wyżej, token z prawem tworzenia zadań | 10 s, treść odpowiedzi 15 s | od razu (gdy w `auto_actions`, z „Cofnij”) albo po kliknięciu „Tak”; bez ponawiania |
 | `POST /api/v1/tasks/{id}` | Vikunja | jak wyżej, token z prawem edycji zadań | 10 s, treść odpowiedzi 15 s | po potwierdzeniu zamknięcia zadania (`task_close`) albo po „Cofnij” dla nowo dodanego zadania; bez usuwania |
 | `POST /api/template` | Home Assistant | token długoterminowy: plik `[wise_one] ha_token_file` | 3 s, treść odpowiedzi 4 s | przed odpowiedzią w rozmowie na pulpicie, najwyżej raz na 20 s; po błędzie przerwa 60 s |
-| `POST /api/services/light/{service}` | Home Assistant | jak wyżej | jak wyżej | tylko po kliknięciu „Tak” pod propozycją światła; bez ponawiania |
+| `POST /api/services/light/{service}` | Home Assistant | jak wyżej | jak wyżej | na prośbę właściciela: od razu (gdy `light` jest w `auto_actions`, z „Cofnij”) albo po kliknięciu „Tak”; bez ponawiania |
 | `GET /api/states/{entity_id}` | Home Assistant | jak wyżej | jak wyżej | do 3 razy po przełączeniu światła |
 | `GET /api/v1/repos/{full}/actions/runs` | Forgejo | plik `[builds] token_file`, inaczej `FORGEJO_API_KEY` (ze środowiska albo z `.env.local` instalacji afterlife) | 10 s | `[builds] interval`, 30 s |
 | `GET /api/v1/repos/{full}/actions/runs/{id}/jobs` | Forgejo | jak wyżej | 8 s | jak wyżej |
@@ -303,7 +306,9 @@ poprzedni). To zwykłe HTTP: portu nie przekierowuje się do internetu.
 }
 ```
 
-`POST /wise-one/talk`, treść do 128 KiB. Odpowiedź trwa zwykle kilka sekund, najdłużej `[wise_one] talk_timeout` (90 s).
+`POST /wise-one/talk`, treść do 128 KiB. Odpowiedź trwa zwykle kilka sekund, najdłużej `[wise_one] talk_timeout` (90 s)
+razem z próbą drugiego modelu. Gdy odpowiedź powstaje dłużej niż 95 s, telefon zwykle już nie słucha, więc żadna akcja
+nie robi się wtedy sama: wszystkie są propozycjami.
 
 | Pole | Typ | Znaczenie |
 |---|---|---|
@@ -334,7 +339,7 @@ z pulpitem.
 
 `actions[]` to propozycje akcji w samej aplikacji, najwyżej 8. `autoActions[]` to drobne akcje z `[wise_one] auto_actions`
 (najwyżej 2 na odpowiedź, tylko spośród `light`, `remind`, `task`, `genesis_note`, `find_phone`) wykonane od razu z wynikiem od kodu
-i flagą `canUndo` (`genesis_note` zawsze `canUndo: false`). `POST /wise-one/undo` z `{"id": "<id>"}` cofa jedną taką
+i flagą `canUndo` (`genesis_note` zawsze `canUndo: false`, a gdy odpowiedź czytała strony WWW, notatka czeka na dotknięcie w `homeActions[]`). `POST /wise-one/undo` z `{"id": "<id>"}` cofa jedną taką
 akcję (przypomnienie usuwa ze stanu, światło wraca do poprzedniego stanu, nowe zadanie w Vikunji zamyka bez usuwania, `find_phone` przestaje dzwonić).
 `find_phone` dzwoni na zgubiony telefon poleceniem z `[wise_one] find_phone_command` (bez niego rodzaju nie ma na liście);
 z odpowiedzi modelu nic do polecenia nie trafia. Może go użyć także stacja.
@@ -344,13 +349,17 @@ z odpowiedzi modelu nic do polecenia nie trafia. Może go użyć także stacja.
 z 15-minutowym czasem ważności. Dla `thread` obiekt niesie `model` i `models[]`, dla `build_rerun` i `game_restart`
 flagę `requiresBiometric: true` (a dla `game_restart` również `clientSide: true` i `target`, bo restart wykonuje sama
 aplikacja). Zatwierdzenie dotknięciem wysyła `POST /wise-one/act` z `{"id": "<id>"}` (opcjonalnie `model` dla `thread`
-albo `clientResult` dla `game_restart`; jednorazowe wykonanie, z pełnym wpisem w `wise-one-actions.jsonl`).
+albo `clientResult` dla `game_restart`; wykonanie jednorazowe, z pełnym wpisem w `wise-one-actions.jsonl`).
+Po 502 tę samą akcję można zatwierdzić jeszcze raz, chyba że komunikat mówi, że mogła się jednak udać: wtedy drugie
+dotknięcie dostaje 404, żeby nic nie powstało dwa razy. Nieudane `undo` zawsze można powtórzyć. `game_restart` bez
+`clientResult` dostaje 400 i zostaje do zatwierdzenia.
 Token stacji (`role: "stacja"`) nie dostaje `build_rerun`, `game_restart` ani `/wise-one/transcribe` (403 `station_forbidden`).
 
 `POST /wise-one/transcribe` przyjmuje krótkie nagranie audio (WAV/M4A/OGG/WEBM, do 4 MiB) z telefonu,
 rozpoznaje je lokalnie przez `faster-whisper` (`stt.py`) i zwraca `{"ok": true, "text": "…", "ms": 2300}`
 (nagranie jest kasowane natychmiast po transkrypcji). `GET /wise-one/status` podaje dodatkowo `stt: true|false`
-oraz listy aktywnych `homeActions[]` i `autoActions[]`.
+oraz listy aktywnych `homeActions[]` i `autoActions[]`. Wymaga `[wise_one] stt_python` i `stt_models_dir`; podczas gry
+odmawia (503 `stt_off`), żeby nie zabierać jej procesora.
 
 `note` mówi, co odpowiedź zmieniła w trwałej pamięci. `model` bywa inny niż wybrany, gdy tygodniowy limit jest
 bliski (`limit_gate`) albo zadziała zapasowy model (`talk_fallback`) — wtedy dochodzą pola `requestedModel` oraz
@@ -370,8 +379,9 @@ albo przed pierwszą udaną odpowiedzią: Wise One pyta tylko o wątki T3 Code, 
 
 Projekty: `id`, `title`, `is_archived` (bez archiwalnych i bez widoków z `id` poniżej zera); bez nich Wise One nie
 proponuje zadań. Zapis to nowe zadanie (`PUT /api/v1/projects/{id}/tasks`: `{"title": tekst, "description": HTML}`)
-oraz oznaczenie zadania jako zrobione (`POST /api/v1/tasks/{id}`: `{"done": true}`, przy zamykaniu po potwierdzeniu
-lub cofaniu nowo dodanego zadania). Kod 4xx to odmowa; 5xx, przekroczony czas albo odpowiedź bez `id` znaczą
+oraz oznaczenie zadania jako zrobione (przy zamykaniu po potwierdzeniu lub cofaniu nowo dodanego zadania):
+`GET /api/v1/tasks/{id}`, a potem `POST` tego samego zadania w całości ze zmienionym `done`, bo Vikunja czyści pola,
+których w zapisie nie ma. Kod 4xx to odmowa; 5xx, przekroczony czas albo odpowiedź bez `id` znaczą
 „nie wiadomo, czy powstało”: dashboard nie ponawia, tylko prosi o sprawdzenie. Usuwania zadań w kodzie nie ma.
 
 ## Home Assistant

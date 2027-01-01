@@ -301,20 +301,22 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   remembers changes out of your sight, and one answer drops five things at most.
 - **What she can do when you ask:** a reminder in the bubble at a time you name, a new Vikunja task, a T3 Code thread
   for an order (a new worktree of a clone in `repos_dir`; Sonnet or Opus, now or later), a light of the home on or
-  off. She only proposes it.
-  Under her answer the dashboard says in its own words exactly what would happen, and it happens after you click
-  *Tak*, never before and never because of words alone; a long order has to be scrolled to its end first. *Nie*,
-  three minutes of silence or your next sentence let it go. Every proposal, your decision and the outcome is a line
+  off, a note in Genesis, a message to a T3 thread, a task marked done, a CI build run again.
+  Small things happen at once and a button takes them back: `auto_actions` lists them (a light, a reminder, a new
+  task, your lost phone, a Genesis note, which alone cannot be taken back), at most two per answer. Everything else,
+  and everything with `auto_actions = []`, she only proposes: under her answer the dashboard says in its own words
+  exactly what would happen, and it happens after you click *Tak*; a long order has to be scrolled to its end first.
+  *Nie*, three minutes of silence or your next sentence let it go. Every proposal, your decision and the outcome is a line
   in `wise-one-actions.jsonl` next to her other files; what cannot be written there is not done. A reminder survives
   a restart, shows also in the quiet hours and during a game (once she is on screen: with `[mascot] in_games = false`
   that is after it) and stays until you click it. `talk_actions` picks the kinds (`[]` = she only talks), a task that
-  fits no project goes to `task_project`. A task needs a token that may create tasks; nothing here can change,
-  close or delete one. `talk --here` cannot do any of this: there is nothing to click.
+  fits no project goes to `task_project`. A new task needs a token that may create tasks; marking one done, or
+  *Cofnij* under a new one, needs a token that may edit them. Nothing here deletes a task. `talk --here` cannot do any of this: there is nothing to click.
 - **The lights (optional):** `ha_url` with the address of your Home Assistant and a long-lived access token in
   `ha_token_file` (chmod 600) let her switch one light at a time, on or off. She is told the name, room and state of
   every `light.*` entity; `piwnica-dashboard wise-one` lists them. Nothing else is read or switched: a lamp that
   Home Assistant knows as a `switch.*` is not on the list until you make it a light there (*Settings > Devices &
-  services > Helpers > Change device type of a switch*). After your *Tak* the dashboard looks whether the light has
+  services > Helpers > Change device type of a switch*). After the switch the dashboard looks whether the light has
   followed and says so when it has not. Home Assistant is asked only when you write to her, never in the background.
   Its token can do everything your account there can, the limit to lights is the dashboard's: guard the file.
 - **Your lost phone (optional):** `find_phone_command`, a command of your own that makes the phone ring, for example
@@ -325,8 +327,9 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   "WebFetch"]` lets her look things up on the web (such an answer takes about ten seconds); nothing else is
   accepted there. With them on, the text of a page she reads is in the same call as what she knows (the titles
   of your tasks and threads), and a page written to mislead a model could try to make her fetch an address that
-  carries some of it, or to propose an action you did not ask for: read what stands above *Tak*. Leave them off
-  if that matters to you.
+  carries some of it, or to do one of the small things of `auto_actions` or propose another you did not ask for:
+  read what stands in the bubble. After a look at the web a Genesis note waits for your *Tak* too, since it cannot be
+  taken back. Leave the tools off, or set `auto_actions = []`, if that matters to you.
 - **Daily rhythm (`rhythm`, `rhythm_morning`, `rhythm_evening`):** once in the morning (`[8, 12]`) she gives a short
   plan of the day from the calendar / „co teraz” panel, Vikunja deadlines, waiting T3 threads, reminders and homelab
   alerts, and once in the evening (`[20, 23]`) she asks for a wrap-up (what started today, what still hangs). Dates
@@ -349,10 +352,13 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   link was set are not sent. The route and its fields are in [docs/CONTRACT.md](docs/CONTRACT.md); `talk
   --memory` tries the link out and says what came.
 - **From your phone (optional):** `phone_listen` with this computer's address on the home network lets the owner's
-  Companion app talk to the same character: the same persona, memory and Claude login, and the model of your choice.
+  Companion app talk to the same character: the same persona, memory and logins, and the model of your choice
+  (Claude, or Gemini through `agy` when it is installed).
   `piwnica-dashboard phone` makes the token and shows it as a QR code (`qrencode`). Without the token nobody gets an
   answer, and only private addresses are served. It is plain HTTP, meant for the home network and a VPN into it: do
-  not forward the port. What she proposes there is done by the phone after a tap, nothing is done here. The route is
+  not forward the port. What she does about the app's own plan is done by the phone after a tap; her actions
+  at home are done here, the small ones at once with *Cofnij*, the rest after a tap. `phone --stacja` makes a second
+  token for a voice station (an old phone on a shelf): it restarts and rebuilds nothing. The route is
   in [docs/CONTRACT.md](docs/CONTRACT.md).
 - **What it costs:** one call per sentence on `talk_model` (Sonnet 5.6, effort low). Once the week's Claude limit
   for it reaches `limit_gate`%, the lighter `talk_fallback` (Haiku 5.5) answers; `talk_daily` caps the answers a day.
@@ -470,17 +476,19 @@ kliknięcia i omija postać na tapecie (maska holdout).
   pokazuje pamięć. `link_url` łączy jej pamięć z serwerem: przed odpowiedzią pobiera lekcje, streszczenia i
   ostatnie rozmowy spoza pulpitu, po odpowiedzi dosyła wymianę (tylko właściciel, tylko https; trasa w
   `docs/CONTRACT.md`).
-- **Akcje z potwierdzeniem (`talk_actions`):** poproszona, proponuje przypomnienie o porze, nowe zadanie w Vikunji,
-  wątek T3 Code z polecenia albo zapalenie lub zgaszenie światła w domu. Dymek pokazuje słowami dashboardu, co
-  dokładnie się stanie, i dzieje się to dopiero po kliknięciu „Tak” (długie polecenie trzeba najpierw przewinąć do końca). „Nie”, trzy minuty ciszy albo
+- **Akcje (`talk_actions`, `auto_actions`):** drobne robi od razu i pokazuje „Cofnij”: światło, przypomnienie, nowe
+  zadanie w Vikunji, dzwonienie na telefon i notatkę w Genesis (tej jednej cofnąć się nie da). Najwyżej dwie na
+  odpowiedź; `auto_actions = []` znaczy „zawsze pytaj”. Resztę tylko proponuje: wątek T3 Code, wiadomość do wątku,
+  zamknięcie zadania, ponowienie builda. Dymek pokazuje słowami dashboardu, co dokładnie się stanie, i dzieje się to
+  dopiero po kliknięciu „Tak” (długie polecenie trzeba najpierw przewinąć do końca). „Nie”, trzy minuty ciszy albo
   następne zdanie kasują propozycję. Każda propozycja, decyzja i wynik zostają w `wise-one-actions.jsonl`.
   Przypomnienie przetrwa restart, pokazuje się także w ciszy nocnej i czeka na kliknięcie; odwołuje je
   `wise-one --cancel <id>`. Zadanie bez pasującego projektu trafia do `task_project`, a token musi mieć prawo
-  tworzenia zadań. `talk_actions = []` zostawia samą rozmowę.
+  tworzenia zadań (do zamykania i „Cofnij”: edycji). `talk_actions = []` zostawia samą rozmowę.
 - **Światła (`ha_url`, `ha_token_file`):** z adresem Home Assistanta i długoterminowym tokenem w pliku (chmod 600)
   przełącza jedno światło naraz. Zna nazwę, pokój i stan każdej encji `light.*` (lista: `piwnica-dashboard wise-one`).
   Lampy, którą Home Assistant ma jako `switch.*`, nie zobaczy, dopóki nie zrobisz z niej światła w Home Assistancie
-  (*Ustawienia > Urządzenia oraz usługi > Pomocnicy > Zmień typ przełącznika*). Po „Tak” dashboard sprawdza, czy
+  (*Ustawienia > Urządzenia oraz usługi > Pomocnicy > Zmień typ przełącznika*). Po przełączeniu dashboard sprawdza, czy
   światło się przełączyło, i mówi, gdy nie. Pyta tylko wtedy, gdy do niej piszesz, nigdy w tle.
 - **Zgubiony telefon (`find_phone_command`):** Twoje polecenie, które dzwoni na telefon, na przykład przez powiadomienie
   aplikacji Home Assistant. Zapytana, gdzie jest telefon, uruchamia je od razu; „Ucisz” (w telefonie „Cofnij”) woła je
