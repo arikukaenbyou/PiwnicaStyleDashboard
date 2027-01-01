@@ -333,9 +333,11 @@ z pulpitem.
 ```
 
 `actions[]` to propozycje akcji w samej aplikacji, najwyżej 8. `autoActions[]` to drobne akcje z `[wise_one] auto_actions`
-(najwyżej 2 na odpowiedź, tylko spośród `light`, `remind`, `task`, `genesis_note`) wykonane od razu z wynikiem od kodu
+(najwyżej 2 na odpowiedź, tylko spośród `light`, `remind`, `task`, `genesis_note`, `find_phone`) wykonane od razu z wynikiem od kodu
 i flagą `canUndo` (`genesis_note` zawsze `canUndo: false`). `POST /wise-one/undo` z `{"id": "<id>"}` cofa jedną taką
-akcję (przypomnienie usuwa ze stanu, światło wraca do poprzedniego stanu, nowe zadanie w Vikunji zamyka bez usuwania).
+akcję (przypomnienie usuwa ze stanu, światło wraca do poprzedniego stanu, nowe zadanie w Vikunji zamyka bez usuwania, `find_phone` przestaje dzwonić).
+`find_phone` dzwoni na zgubiony telefon poleceniem z `[wise_one] find_phone_command` (bez niego rodzaju nie ma na liście);
+z odpowiedzi modelu nic do polecenia nie trafia. Może go użyć także stacja.
 
 `homeActions[]` to zweryfikowane propozycje akcji wymagających dotknięcia (`thread`, `thread_reply`, `task_close`,
 `build_rerun`, `game_restart`, a także akcje wyłączone z `auto_actions`), najwyżej 4, zapisane po stronie komputera

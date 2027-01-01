@@ -54,6 +54,7 @@ BUTTON_LABELS = {
     'thread_reply': '↩ Wyślij do wątku',
     'light': '💡 Przełącz światło',
     'genesis_note': '📝 Dopisz w Genesis',
+    'find_phone': '📳 Zadzwoń na telefon',
     'build_rerun': '🔁 Ponów build',
     'game_restart': '🔄 Restart serwera',
 }
