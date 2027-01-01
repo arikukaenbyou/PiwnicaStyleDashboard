@@ -131,6 +131,15 @@ class TestLights(AtHome):
         r = self.lights.turn('light.kuchnia', False)
         self.assertEqual(r, {'error': 'Home Assistant podaje stan „on”', 'sent': True})
 
+    def test_after_a_switch_the_old_state_is_not_told(self):
+        for status, turned in ((200, 'on'), (500, 'off')):
+            self.lights.look()
+            self.house.status = status
+            self.lights.turn('light.kuchnia', turned == 'on')
+            self.house.status, self.house.lights['light.kuchnia']['state'] = 200, turned
+            self.lights.look_async()  # before the next answer: waits for a fresh look
+            self.assertEqual({x['id']: x['state'] for x in self.lights.items}['light.kuchnia'], turned)
+
     def test_a_refusal_and_a_house_that_is_away(self):
         self.house.status = 403
         self.assertEqual(self.lights.turn('light.kuchnia', True), {'error': 'HTTP 403 nie'})

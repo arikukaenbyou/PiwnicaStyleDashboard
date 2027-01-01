@@ -193,6 +193,8 @@ class Transcriber:
                 write_bytes(tmp, data)
                 doc = self._ask(p, REPLY_MAX, json.dumps({'path': tmp}))
             except OSError as e:
+                self.used = self.clock()
+                self._arm_idle()  # the worker is loaded all the same
                 return {'error': f'błąd STT: {e}'}
             finally:
                 try:

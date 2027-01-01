@@ -74,6 +74,10 @@ class TestRhythmModule(unittest.TestCase):
             doc = rhythm.build(part, at(2027, 1, 15, 9, 0), t3={'items': []}, vik={'due': [], 'error': 'HTTP 502'})
             self.assertNotIn(clear, doc['text'] + doc['say'])
             self.assertIn('Vikunja: brak danych', doc['text'])
+            doc = rhythm.build(part, at(2027, 1, 15, 9, 0), t3={'items': []}, vik={'due': []}, panels={
+                'builds': {'items': [], 'error': 'HTTP 502'}, 'now': {'error': 'timed out'}, 'updates': {'error': 'no token'}})
+            self.assertNotIn(clear, doc['text'] + doc['say'])
+            self.assertIn('kalendarz, buildy: brak danych', doc['text'])  # no token: not set up, nothing is missing
 
     def test_the_verb_goes_with_the_number_of_threads(self):
         for n, day, evening in ((1, 'działa 1 wątek', 'pracuje jeszcze 1 wątek'), (2, 'działają 2 wątki', 'pracują jeszcze 2 wątki'),
@@ -127,8 +131,10 @@ class TestWiseOneRhythmAndVoiceCalibration(unittest.TestCase):
         wait = {'items': [], 'error': 'connecting…'}
         w.feed(t3=wait, vik=dict(wait, due=[]))
         self.assertIsNone(w.step())
+        w.feed(t3={'items': [], 'working': 0}, vik={'due': []}, panels={'builds': {'items': [], 'error': 'connecting…'}})
+        self.assertIsNone(w.step())
         self.assertEqual(w.st['rhythm'], {})
-        w.feed(t3={'items': [], 'working': 0}, vik={'due': [{'id': 3, 'title': 'Faktura', 'due': now[0] - 9, 'overdue': True}]})
+        w.feed(panels={}, t3={'items': [], 'working': 0}, vik={'due': [{'id': 3, 'title': 'Faktura', 'due': now[0] - 9, 'overdue': True}]})
         self.assertIn('Faktura', w.step()['text'])
 
     def test_a_plan_nobody_saw_comes_back(self):

@@ -124,8 +124,9 @@ class Lights:
             return {'error': _why(e)}
         except (OSError, ValueError, http.client.HTTPException) as e:
             why = _why(e)
+            self.next, self.at = 0.0, None
             return {'error': why} if why.startswith('HTTP 4') else {'error': why, 'sent': True}
-        self.next = 0.0  # what was known is old now
+        self.next, self.at = 0.0, None  # what was known is old now: the next question waits for a fresh look
         for wait in CHECKS:
             self.sleep(wait)
             try:

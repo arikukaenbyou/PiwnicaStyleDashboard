@@ -107,7 +107,7 @@ class Genesis:
         tp_out, tp_err = self._exec(['topic', 'list'])
         if st_err and tp_err:
             with self.lock:
-                res = {'sessions': self.cached['sessions'], 'topics': self.cached['topics'], 'error': st_err}
+                res = dict(self.cached, error=st_err)
                 self.cached, self.retry_at = res, now + FAIL_TTL
                 return dict(res)
         with self.lock:
@@ -115,6 +115,9 @@ class Genesis:
                 'sessions': parse_status(st_out) if not st_err else self.cached['sessions'],
                 'topics': parse_topics(tp_out) if not tp_err else self.cached['topics'],
                 'error': None,
+                # each with its own age: one of the two commands may fail for hours
+                'sessions_at': now if not st_err else self.cached.get('sessions_at'),
+                'topics_at': now if not tp_err else self.cached.get('topics_at'),
             }
             self.cached, self.at, self.retry_at = res, now, 0.0
             return dict(res)
@@ -184,8 +187,8 @@ class Genesis:
         if not body:
             return {'error': 'pusta notatka'}
         _, err = self._exec(['topic', 'note', slug, body], timeout=10)
-        if err:
-            return {'error': err}
+        if err:  # out of time: the note may be there all the same
+            return dict({'error': err}, **({'unsure': True} if err.startswith('TimeoutExpired') else {}))
         with self.lock:
             self.at = 0.0  # refreshed next time: the new note is there at once
             self.shows.pop(slug, None)
@@ -214,13 +217,19 @@ def facts(gen, said='', background=True):
         return []
     snap = gen.snapshot(background=background)
     out = []
+
+    def old(key):
+        """What is too old to pass for now says since when it is known."""
+        at = snap.get(key)
+        return (time.strftime(', STARE DANE: stan z %d.%m %H:%M, nowszych nie ma', time.localtime(at))
+                if at and gen.clock() - at >= STALE else '')
     if snap.get('error') and not snap['sessions'] and not snap['topics']:
         return [f'Genesis (koordynacja projektów): brak danych ({snap["error"]}).']
     if snap['sessions']:
-        out.append('Genesis — aktywne i bezczynne sesje agentów (wszystkie komputery):')
+        out.append('Genesis — aktywne i bezczynne sesje agentów (wszystkie komputery' + old('sessions_at') + '):')
         out += [f'- {s}' for s in snap['sessions'][:10]]
     if snap['topics']:
-        out.append('Genesis — ostatni stan wątków projektowych:')
+        out.append('Genesis — ostatni stan wątków projektowych' + (f' ({late[2:]})' if (late := old('topics_at')) else '') + ':')
         out += [f'- {t["topic"]}' + (f' ({local(t["at"])})' if local(t["at"]) else '') + f': {t["summary"]}'
                 for t in snap['topics'][:12]]
         for slug in mentioned_topics(said, snap['topics']):

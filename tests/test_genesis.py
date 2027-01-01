@@ -2,6 +2,7 @@
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -76,6 +77,27 @@ class TestGenesisCollector(unittest.TestCase):
         t[0] += genesis.STALE
         g.topic_names()
         self.assertEqual(len(calls), 4)  # hours old is asked again first
+
+    def test_what_is_old_says_so(self):
+        t, down = [1000.0], []
+
+        def run(cmd, **kw):
+            if cmd[1] in down:
+                raise subprocess.TimeoutExpired(cmd, 5)
+            return Done('  abc (#1 x) · pracuje · pc\n' if cmd[1] == 'status' else 'luneta  (3)  2027-01-01T23:03:53Z  Wydane.\n')
+
+        g = genesis.Genesis(run=run, clock=lambda: t[0])
+        g._bin = lambda: '/usr/bin/genesis'
+        self.assertNotIn('STARE', '\n'.join(genesis.facts(g, background=False)))
+        down.append('status')  # one of the two is away for hours, the other answers
+        t[0] += genesis.STALE + 1
+        text = genesis.facts(g, background=False)
+        self.assertIn('STARE DANE', text[0])
+        self.assertNotIn('STARE', '\n'.join(text[1:]))
+        down.append('topic')
+        t[0] += genesis.STALE + 1
+        self.assertEqual('\n'.join(genesis.facts(g, background=False)).count('STARE DANE'), 2)
+        self.assertTrue(g.add_note('luneta', 'x')['unsure'])  # no answer in time: the note may be there
 
     def test_times_are_local_and_a_note_of_many_lines_is_one_note(self):
         tz = os.environ.get('TZ')

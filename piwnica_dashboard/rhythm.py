@@ -10,6 +10,7 @@ from .collect.afterlife import iso
 
 DEFAULT_MORNING = [8, 12]
 DEFAULT_EVENING = [20, 23]
+PANELS = {'now': 'kalendarz', 'builds': 'buildy', 'updates': 'aktualizacje'}  # what of the panels a plan is made from
 
 
 def _clean(value, limit=80):
@@ -107,6 +108,17 @@ def _homelab_alerts(panels):
     return updates, builds
 
 
+def _blind(panel):
+    """A panel that is set up and has nothing to show for it: its server is away."""
+    return (isinstance(panel, dict) and panel.get('error') not in (None, '', 'no token')
+            and not any(v for k, v in panel.items() if k not in ('error', 'updater')))
+
+
+def loading(panels):
+    """Is one of the panels a plan is made from still waiting for its first answer?"""
+    return any((panels.get(key) or {}).get('error') == 'connecting…' for key in PANELS) if isinstance(panels, dict) else False
+
+
 def build(part, now, t3=None, vik=None, panels=None, reminders=(), launched=()):
     """Morning plan or evening wrap-up: {'head', 'text', 'say', 'mood'}."""
     t3 = t3 if isinstance(t3, dict) else {}
@@ -122,6 +134,7 @@ def build(part, now, t3=None, vik=None, panels=None, reminders=(), launched=()):
     updates, builds = _homelab_alerts(panels)
     unknown = [name for name, src, known in (('T3', t3, waiting or working), ('Vikunja', vik, due))
                if src.get('error') and not known]
+    unknown += [name for key, name in PANELS.items() if _blind((panels or {}).get(key))]
 
     if part == 'evening':
         return _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds, unknown)
@@ -189,7 +202,7 @@ def _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_n
         spoken.append('W homelabie: ' + ', '.join(sp) + '.')
 
     if unknown:  # what nobody could look at is not "all clear"
-        lines.append(f'{" i ".join(unknown)}: brak danych.')
+        lines.append(f'{", ".join(unknown)}: brak danych.')
         spoken.append(f'Nie mam teraz danych z: {", ".join(unknown)}.')
     if not lines:
         text = 'Dzień dobry! Dziś czysto — bez zaległych terminów, czekających wątków ani alertów.'
@@ -243,7 +256,7 @@ def _evening(now, waiting, working, overdue, due_today, rem_today, launched, upd
         spoken.append('Wszystko pilne na dziś wygląda na domknięte.')
 
     if unknown:
-        lines.append(f'{" i ".join(unknown)}: brak danych.')
+        lines.append(f'{", ".join(unknown)}: brak danych.')
         spoken.append(f'Nie mam teraz danych z: {", ".join(unknown)}.')
     closing = 'Co dziś domykamy, a co przerzucamy na jutro?'
     lines.append(closing)

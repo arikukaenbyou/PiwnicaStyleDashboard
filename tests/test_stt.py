@@ -54,6 +54,15 @@ class TestTranscriber(unittest.TestCase):
             self.assertIsNone(t.proc)
             self.assertEqual(self.clips_left(), [])
 
+    def test_a_clip_that_cannot_be_read_does_not_keep_the_model_loaded(self):
+        t = self.make(GOOD)
+        t.transcribe(CLIP)
+        first = t.timer
+        with mock.patch.object(t, '_ask', side_effect=OSError('x')):
+            self.assertIn('error', t.transcribe(CLIP))
+        self.assertIsNotNone(t.timer)
+        self.assertIsNot(t.timer, first)
+
     def test_release_does_not_wait_for_a_clip(self):
         t, got = self.make(DEAF), []
         th = threading.Thread(target=lambda: got.append(t.transcribe(CLIP)))
