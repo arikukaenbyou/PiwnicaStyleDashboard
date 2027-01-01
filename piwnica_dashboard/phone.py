@@ -37,6 +37,7 @@ AUDIO_MAX = stt.AUDIO_MAX
 RULES_MAX, CONTEXT_MAX, TEXT_MAX, ACTIONS_MAX, HOME_ACTIONS_MAX = 12000, 16000, 4000, 8, 4
 PENDING_TTL, PENDING_MAX = 900, 50  # 15 min for a proposed home action or undo to be tapped on the phone
 CLIENT_WAIT = 95  # s the phone waits for an answer: what comes later nobody sees, so nothing is done on its own then
+TAKES, TAKES_LONG = 15, {'find_phone': 60, 'remind': 1}  # s an action done on its own may take before its result is known
 CONNECTIONS = 8  # at once, whoever is behind them: more are closed unheard
 RETRY = 30  # s between two tries to listen on an address this computer does not have yet
 MODELS = (
@@ -133,7 +134,7 @@ SHAPE = dict(talk.SCHEMA, properties=dict(talk.SCHEMA['properties'], actions={
     }}))
 
 # What Talker.answer() needs to know about a place that is not the desktop.
-Place = namedtuple('Place', 'where rules knows shape model text_max')
+Place = namedtuple('Place', 'where rules knows shape model text_max spent', defaults=(0.0,))  # spent: s the owner has waited already
 
 
 class Refused(Exception):
@@ -275,6 +276,7 @@ class Phone:
         self.stt_lock = threading.Lock()
         self.pending_lock = threading.Lock()
         self.pending = {}  # aid -> (validated action dict, expires_at)
+        self.tried = set()  # of those: tapped, and it did not work (or nobody knows); may be tapped again
         self.undoable = {}  # aid -> (undo_info dict, expires_at)
         self.seq = 0
         self.server, self.closed = None, threading.Event()
@@ -351,16 +353,19 @@ class Phone:
             gone = [(aid, v[0]['kind']) for aid, v in self.pending.items() if v[1] <= now]
             self.pending = {k: v for k, v in self.pending.items() if v[1] > now}
             self.undoable = {k: v for k, v in self.undoable.items() if v[1] > now}
+            gone = [x for x in gone if x[0] not in self.tried]  # the journal says what came of those
+            self.tried &= set(self.pending)
         for aid, kind in gone:
             self.wise._trace('expired', aid, now, kind=kind)
 
-    def _handle_home_actions(self, raw_list, now, role='phone', game_servers=None, auto=True, web=False):
+    def _handle_home_actions(self, raw_list, now, role='phone', game_servers=None, until=None, web=False):
         """Validates proposed desktop/home actions: runs up to actions.AUTO_MAX small auto-actions at once
-        (keeping undo info for Undo), and stages the rest in pending until the owner taps confirm."""
+        (keeping undo info for Undo), and stages the rest in pending until the owner taps confirm. `until`: when
+        the phone stops waiting; what may not be done by then is staged too."""
         if not self.wise or not raw_list:
             return [], []
         kinds = self._allowed_kinds(role, game_servers)
-        auto_allowed = set(self.wise.auto_kinds(web=web)) if auto else set()
+        auto_allowed = set(self.wise.auto_kinds(web=web))
         projects, repos = self.wise._projects(), self.wise._repos()
         lights = self.wise.lights.items if self.wise.lights else ()
         topics = self.wise._topics()
@@ -380,7 +385,8 @@ class Phone:
                 self.wise._trace('refused', aid, now, kind=str(raw.get('kind'))[:20], why=why,
                                  text=actions.clean(raw.get('text'), actions.TEXT_MAX), where=where)
                 continue
-            if a['kind'] in auto_allowed and auto_count < actions.AUTO_MAX:
+            in_time = until is None or self.clock() + TAKES_LONG.get(a['kind'], TAKES) <= until
+            if a['kind'] in auto_allowed and auto_count < actions.AUTO_MAX and in_time:
                 auto_count += 1
                 res = self.wise.execute_confirmed(a, aid, now=now, where=where, auto=True)
                 can_undo = bool(res.get('ok') and res.get('can_undo') and res.get('undo'))
@@ -404,7 +410,7 @@ class Phone:
                 oldest = min(self.pending, key=lambda k: self.pending[k][1]) if len(self.pending) >= PENDING_MAX else None
                 pushed = self.pending.pop(oldest, None)
                 self.pending[aid] = (a, now + PENDING_TTL)
-            if pushed:
+            if pushed and oldest not in self.tried:
                 self.wise._trace('expired', oldest, now, kind=pushed[0]['kind'])
             mlabel = self.wise.models[a['model']]['label'] if a.get('model') in self.wise.models else ''
             item = {
@@ -425,6 +431,7 @@ class Phone:
         return staged, auto_done
 
     def talk(self, doc, role='phone'):
+        t0 = self.clock()  # the phone waits from now on, also while the lights and Genesis are looked up
         if not isinstance(doc, dict):
             raise Refused(400, 'bad_request', 'Zapytanie ma być obiektem JSON.')
         said = _text(doc, 'said', talk.SAID_MAX)
@@ -458,7 +465,7 @@ class Phone:
         place = Place(where, full_rules, extra_knows, phone_shape(kinds), model, TEXT_MAX)
         if not self.one.acquire(blocking=False):
             raise Refused(429, 'busy', 'Jeszcze odpowiadam na poprzednie pytanie.')
-        t0 = self.clock()
+        place = place._replace(spent=self.clock() - t0)
         try:
             r = self.answer(said, place=place)
         finally:
@@ -470,7 +477,7 @@ class Phone:
         if not raw_home and isinstance(r.get('action'), dict):
             raw_home = [r['action']]
         staged, auto_done = self._handle_home_actions(
-            raw_home, self.clock(), role=role, game_servers=game_servers, auto=self.clock() - t0 < CLIENT_WAIT,
+            raw_home, self.clock(), role=role, game_servers=game_servers, until=t0 + CLIENT_WAIT,
             web=bool(r.get('web')))
         req_model = r.get('requested_model')
         out = {'ok': True, 'text': r['text'], 'mood': r['mood'], 'actions': r['actions'][:ACTIONS_MAX],
@@ -510,19 +517,26 @@ class Phone:
             a['model'] = chosen_model
         if a['kind'] == 'game_restart':
             cr = doc['clientResult']
-            ok = bool(cr.get('ok'))
+            ok, unsure = bool(cr.get('ok')), bool(cr.get('unsure'))
             msg = actions.clean(str(cr.get('message') or ''), 200) or ('Zrestartowano serwer.' if ok else 'Nie udało się zrestartować serwera.')
             self.wise._trace('yes', aid, now, kind='game_restart', text=a['text'], server=a['server'], where=where)
-            self.wise._trace('done' if ok else 'failed', aid, now, kind='game_restart', server=a['server'], where=where,
-                             **({} if ok else {'error': msg}))
+            self.wise._trace('done' if ok else 'unknown' if unsure else 'failed', aid, now, kind='game_restart',
+                             server=a['server'], where=where, **({} if ok else {'error': msg}))
+            if not ok:
+                self._again(aid, item)
             return {'ok': True, 'message': msg}
         res = self.wise.execute_confirmed(a, aid, now=now, where=where)
         if not res['ok']:
             if not res.get('unsure'):  # it did not happen: the button may be tapped again
-                with self.pending_lock:
-                    self.pending[aid] = item
+                self._again(aid, item)
             raise Refused(502, 'action_failed', res['message'])
         return {'ok': True, 'message': res['message']}
+
+    def _again(self, aid, item):
+        """What was tapped and did not work may be tapped once more."""
+        with self.pending_lock:
+            self.pending[aid] = item
+            self.tried.add(aid)
 
     def undo(self, doc, role='phone'):
         """Undoes a recently auto-executed small action after the owner tapped 'Cofnij'."""

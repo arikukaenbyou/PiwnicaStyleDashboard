@@ -428,6 +428,14 @@ class TestPermissionsAndStation(Tmp):
         got = self.propose({'kind': 'light', 'light': 'light.biurko', 'state': 'on'})
         self.assertEqual((got['autoActions'], [a['kind'] for a in got['homeActions']], self.lights_turned), ([], ['light'], []))
 
+    def test_looking_things_up_first_is_part_of_the_wait(self):
+        light = {'kind': 'light', 'light': 'light.biurko', 'state': 'on'}
+        look, self.wise.lights.look_async = self.wise.lights.look_async, lambda: setattr(self, 'now', self.now + 40)
+        self.takes = 50  # 40 + 50 s is before the phone hangs up, but the light may take longer than what is left
+        self.assertEqual((self.propose(light)['autoActions'], self.lights_turned), ([], []))
+        self.wise.lights.look_async = look
+        self.assertEqual(len(self.propose(light)['autoActions']), 1)
+
     def test_what_failed_can_be_tapped_again_unless_it_may_have_happened(self):
         results = [{'error': 'HTTP 502'}, {'ok': True}]
         self.wise.thread_sender = lambda tid, msg: results.pop(0)
@@ -438,6 +446,46 @@ class TestPermissionsAndStation(Tmp):
         code, got = self.http('/wise-one/act', {'id': aid})
         self.assertIn('Mogła jednak dojść', got['message'])
         self.assertEqual((code, self.http('/wise-one/act', {'id': aid})[0]), (502, 404))
+
+    def test_a_note_and_a_build_that_may_have_happened_are_not_done_twice(self):
+        self.sec['auto_actions'] = []
+        self.wise.genesis.add_note = lambda topic, text: {'error': 'TimeoutExpired: …', 'unsure': True}
+
+        def rerun(full_name, run_id):
+            raise TimeoutError('timed out')
+        self.wise.build_rerunner = rerun
+        for a, word in (({'kind': 'genesis_note', 'project': 'wise-one', 'text': 'x'}, 'mogła jednak'),
+                        ({'kind': 'build_rerun', 'repo': 'afterlife', 'run_id': 99}, 'Mógł jednak')):
+            aid = self.propose(a)['homeActions'][0]['id']
+            code, got = self.http('/wise-one/act', {'id': aid})
+            self.assertIn(word, got['message'])
+            self.assertEqual((code, self.http('/wise-one/act', {'id': aid})[0]), (502, 404))
+
+    def test_a_restart_that_did_not_work_may_be_done_again(self):
+        self.reply_doc = {'text': 'a', 'mood': 'happy', 'home_actions': [{'kind': 'game_restart', 'server': 'mc'}]}
+        servers = [{'key': 'mc', 'label': 'MC', 'canRestart': True}]
+
+        def trail():
+            return [d['what'] for d in self.wise.journal.tail()]
+        aid = self.http('/wise-one/talk', {'said': 'x', 'gameServers': servers})[1]['homeActions'][0]['id']
+        for result in ({'ok': False, 'message': 'brak sieci'}, {'ok': False, 'unsure': True}, {'ok': True}):
+            self.assertEqual(self.http('/wise-one/act', {'id': aid, 'clientResult': result})[0], 200)
+        self.assertEqual(trail(), ['proposed', 'yes', 'failed', 'yes', 'unknown', 'yes', 'done'])
+        self.assertEqual(self.http('/wise-one/act', {'id': aid, 'clientResult': {'ok': True}})[0], 404)
+        # tried in vain and left alone: the journal keeps the failure, not "nobody tapped"
+        aid = self.http('/wise-one/talk', {'said': 'x', 'gameServers': servers})[1]['homeActions'][0]['id']
+        self.http('/wise-one/act', {'id': aid, 'clientResult': {'ok': False}})
+        self.now += phone.PENDING_TTL + 1
+        self.propose()
+        self.assertEqual((trail()[-1], self.phone.tried), ('failed', set()))
+
+    def test_a_task_closed_or_added_here_is_known_at_once(self):
+        new = self.propose({'kind': 'task', 'project': 'Inbox', 'text': 'Nowe'})['autoActions'][0]
+        self.assertEqual(self.wise._tasks(), {55: 'Zrób zakupy', 101: 'Nowe'})
+        self.http('/wise-one/undo', {'id': new['id']})
+        aid = self.propose({'kind': 'task_close', 'task_id': 55})['homeActions'][0]['id']
+        self.assertEqual(self.http('/wise-one/act', {'id': aid})[0], 200)
+        self.assertEqual(self.wise._tasks(), {})
 
     def test_a_failed_undo_can_be_tried_again(self):
         aid = self.propose({'kind': 'light', 'light': 'light.biurko', 'state': 'on'})['autoActions'][0]['id']

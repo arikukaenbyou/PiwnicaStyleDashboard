@@ -771,19 +771,25 @@ class Talker:
         return val
 
     def model(self, asked=None):
-        """The model asked for or talk_model, or talk_fallback once the week's limit for it is at limit_gate and
-        the one for talk_fallback is not."""
+        """The model asked for or talk_model, or talk_fallback once the week's limit for it is at limit_gate. One of
+        the other provider only while it has room itself; a lighter one of the same draws on the same week, slower."""
         model = asked or self._live('talk_model', 'claude-sonnet-5-6')
         spare = self._live('talk_fallback', 'claude-haiku-5-5')
-        return spare if spare and self._spent(model) and not self._spent(spare) else model
+        if not spare or not self._spent(model):
+            return model
+        return spare if is_agy(spare) == is_agy(model) or not self._spent(spare) else model
 
     def _spent(self, model):
         pct = self.week(family(model))
         return pct is not None and pct >= float(self.sec.get('limit_gate', 90))
 
     def _other(self, failed, asked):
-        """A model of the other provider, for when one has an outage or has run out; None without one."""
-        named = (self._live('talk_fallback', 'claude-haiku-5-5'), self._live('talk_model', 'claude-sonnet-5-6'), asked)
+        """A model of the other provider, for when one has an outage or has run out; None without one, or with
+        talk_fallback = ""."""
+        spare = self._live('talk_fallback', 'claude-haiku-5-5')
+        if not spare:
+            return None
+        named = (spare, self._live('talk_model', 'claude-sonnet-5-6'), asked)
         other = [m for m in named if m and is_agy(m) != is_agy(failed)]
         return next((m for m in other if not self._spent(m)), other[0] if other else None)
 
@@ -836,6 +842,7 @@ class Talker:
         A good answer is in the journal when this returns, with what it made her keep or forget, and
         'note' says that for the bubble. `place`: where the owner talks to her when it is not the desktop
         (phone.Place): its rules, the shape of its answer, what it shows her, the model chosen there."""
+        t0 = self.clock() - (getattr(place, 'spent', 0.0) or 0.0)  # the owner has been waiting since then
         now = self.clock() if now is None else now
         said = ' '.join(str(said).split())[:SAID_MAX]
         past = self.memory.all()
@@ -862,10 +869,12 @@ class Talker:
             knows = self.facts(now) + genesis.facts(self.gen, said) + (place.knows if place else [])
             msg = prompt(said, now, knows, notes, recent, shared.get('lessons') or (), shared.get('summaries') or ())
             # One provider's outage or quota must not leave the owner without an answer. Both tries together
-            # stay within talk_timeout: whoever waits (the phone) gives up soon after it.
-            total, t0 = float(self.sec.get('talk_timeout', 90)), self.clock()
+            # stay within talk_timeout, and so does what was looked up before: whoever waits (the phone) gives up
+            # soon after it.
+            total = float(self.sec.get('talk_timeout', 90))
+            left = max(10.0, total - max(0.0, self.clock() - t0))
             spare = self._other(model, asked)
-            r = self._ask_one(model, msg, tools, shared, kinds, place, total * FIRST_TRY if spare else total)
+            r = self._ask_one(model, msg, tools, shared, kinds, place, left * FIRST_TRY if spare else left)
             left = total - max(0.0, self.clock() - t0)
             if not r['text'] and spare and left >= 10:
                 self.log(f'piwnica-dashboard: wise one talk on {model} failed ({r["error"]}), trying {spare}')

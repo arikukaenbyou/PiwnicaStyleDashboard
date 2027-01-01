@@ -307,8 +307,8 @@ poprzedni). To zwykłe HTTP: portu nie przekierowuje się do internetu.
 ```
 
 `POST /wise-one/talk`, treść do 128 KiB. Odpowiedź trwa zwykle kilka sekund, najdłużej `[wise_one] talk_timeout` (90 s)
-razem z próbą drugiego modelu. Gdy odpowiedź powstaje dłużej niż 95 s, telefon zwykle już nie słucha, więc żadna akcja
-nie robi się wtedy sama: wszystkie są propozycjami.
+razem z próbą drugiego modelu i z pytaniem o światła i Genesis. Telefon czeka 95 s od wysłania: akcja, która mogłaby
+nie zdążyć przed tym czasem, nie robi się sama, tylko jest propozycją.
 
 | Pole | Typ | Znaczenie |
 |---|---|---|
@@ -352,7 +352,9 @@ aplikacja). Zatwierdzenie dotknięciem wysyła `POST /wise-one/act` z `{"id": "<
 albo `clientResult` dla `game_restart`; wykonanie jednorazowe, z pełnym wpisem w `wise-one-actions.jsonl`).
 Po 502 tę samą akcję można zatwierdzić jeszcze raz, chyba że komunikat mówi, że mogła się jednak udać: wtedy drugie
 dotknięcie dostaje 404, żeby nic nie powstało dwa razy. Nieudane `undo` zawsze można powtórzyć. `game_restart` bez
-`clientResult` dostaje 400 i zostaje do zatwierdzenia.
+`clientResult` dostaje 400 i zostaje do zatwierdzenia. `clientResult` to `{"ok": bool, "message": tekst, "unsure": bool}`;
+`unsure: true` znaczy, że serwer mógł się jednak zrestartować (w dzienniku: nie wiadomo). Po `ok: false` tę samą akcję
+można zatwierdzić jeszcze raz, z wynikiem następnej próby.
 Token stacji (`role: "stacja"`) nie dostaje `build_rerun`, `game_restart` ani `/wise-one/transcribe` (403 `station_forbidden`).
 
 `POST /wise-one/transcribe` przyjmuje krótkie nagranie audio (WAV/M4A/OGG/WEBM, do 4 MiB) z telefonu,

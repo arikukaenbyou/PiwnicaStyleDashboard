@@ -2,8 +2,10 @@
 import base64
 import json
 import os
+import socket
 import tempfile
 import unittest
+from unittest import mock
 
 import cairo
 
@@ -163,6 +165,16 @@ class TestBuildsCollector(unittest.TestCase):
         res = col.sample()
         self.assertEqual(len(res['items']), 1)
         self.assertEqual(res['items'][0]['status'], 'error')
+
+
+class TestRerun(unittest.TestCase):
+    def test_only_a_clear_no_means_it_did_not_start(self):
+        def rerun(e):
+            return builds.rerun_build('https://git.example', 't', 'ariku/x', 5, send=mock.Mock(side_effect=e))
+        for e, unsure in ((OSError('HTTP 404'), None), (ConnectionRefusedError(), None), (socket.gaierror(), None),
+                          (OSError('HTTP 502'), True), (TimeoutError('timed out'), True), (ConnectionResetError(), True)):
+            self.assertEqual(rerun(e).get('unsure'), unsure, e)
+        self.assertIn('uprawnień', rerun(OSError('HTTP 403'))['error'])
 
 
 class TestBuildsDraw(unittest.TestCase):

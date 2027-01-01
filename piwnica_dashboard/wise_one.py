@@ -53,6 +53,7 @@ T3_SAY = {  # short spoken form: only the project and what kind of question, wit
     'finished': 'Projekt {project}: wątek skończył pracę.',
 }
 MAX_REMINDERS = 100
+CHANGED_FOR = 1500  # s: longer than it takes the list of open tasks to come round again
 UNDO = {'find_phone': 'Ucisz'}
 DOING = {'light': 'Przełączam światło…', 'task': 'Dodaję do Vikunji…', 'genesis_note': 'Zapisuję w Genesis…', 'find_phone': 'Dzwonię…'}
 NO_TRACE = ' Tego wyniku nie udało się zapisać w dzienniku.'
@@ -207,7 +208,8 @@ def launch(task, spec, reason, t3='t3', run=subprocess.run):
                     **({'unsure': True} if isinstance(e, subprocess.TimeoutExpired) else {}))
     tid = thread_id(p.stdout) if p.returncode == 0 else None
     if not tid:
-        return {'error': f't3 exit {p.returncode}: {(p.stderr or p.stdout or "").strip()[-140:]}'}
+        return dict({'error': f't3 exit {p.returncode}: {(p.stderr or p.stdout or "").strip()[-140:]}'},
+                    **({'unsure': True} if p.returncode == 0 else {}))  # it went well and did not say which thread
     return {'thread': tid}
 
 
@@ -270,6 +272,7 @@ class WiseOne:
         self.lock = threading.RLock()
         self.t3, self.vik, self.limits, self.game, self.watching, self.panels = {}, {}, [], False, False, {}
         self.front = front if self.sec.get('context', True) else None
+        self.changed = {}  # task id -> (title, or None when closed; when), until the list of open tasks knows it too
         self.current = None  # the question on screen
         self.shown_at = 0.0
         self.triaging = None
@@ -435,7 +438,9 @@ class WiseOne:
         if due is None or not (self.t3 or self.vik or self.panels):
             return None
         part, day = due
-        if any((src or {}).get('error') == 'connecting…' for src in (self.t3, self.vik)) or self.quiet(f'daily:{part}:{day}', day, now):
+        if any((src or {}).get('error') == 'connecting…' for src in (self.t3, self.vik)) or rhythm.loading(self.panels):
+            return None
+        if self.quiet(f'daily:{part}:{day}', day, now):
             return None
         doc = rhythm.build(part, now, t3=self.t3, vik=self.vik, panels=self.panels,
                            reminders=self.st['reminders'], launched=self.st['launched'])
@@ -721,6 +726,13 @@ class WiseOne:
                if isinstance(row, dict) and isinstance(row.get('id'), int)}
         for tid, title in (vik.get('open') or {}).items():
             out.setdefault(tid, str(title))
+        now = self.clock()
+        self.changed = {tid: v for tid, v in self.changed.items() if now - v[1] < CHANGED_FOR}
+        for tid, (title, _) in self.changed.items():  # done here since Vikunja was last looked at
+            if title is None:
+                out.pop(tid, None)
+            else:
+                out.setdefault(tid, title)
         return out
 
     def _threads(self):
@@ -901,7 +913,8 @@ class WiseOne:
     def _run(self, said, text, a, aid, now, auto=False, already_traced=False, mood=None, note=None):
         """Something that takes a while, done under her answer: without the lock, for the house, Vikunja or a phone
         that is off are waited for, and the main loop takes the lock every tick."""
-        self._talk_q(said, text, [], now, mood=mood, aloud=self.talk_seq, wait=True, doing=aid,
+        # without the mood: its gesture goes with the result, not twice
+        self._talk_q(said, text, [], now, aloud=self.talk_seq, wait=True, doing=aid,
                      note='\n'.join(x for x in (note, DOING[a['kind']]) if x))
 
         def work():
@@ -998,6 +1011,7 @@ class WiseOne:
             with self.lock:
                 self.reload_if_changed()
                 if r.get('id'):
+                    self.changed[r['id']] = (a['text'], self.clock())
                     self._finish(aid, 'task', True, f'Dodane: #{r["id"]} „{a["text"]}” ({a["project"]}).', r.get('link'),
                                  task=r['id'])
                 else:
@@ -1105,6 +1119,7 @@ class WiseOne:
             except Exception as e:  # noqa: BLE001
                 r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
             if r.get('id'):
+                self.changed[r['id']] = (a['text'], self.clock())
                 self._trace('done', aid, now, kind=kind, task=r['id'], **extra)
                 return {'ok': True, 'message': f'Dodane do Vikunji: #{r["id"]} „{a["text"]}” ({a["project"]}).',
                         'link': r.get('link'), 'can_undo': True,
@@ -1119,6 +1134,7 @@ class WiseOne:
             except Exception as e:  # noqa: BLE001
                 r = {'error': f'{type(e).__name__}: {e}'[:120]}
             if r.get('ok'):
+                self.changed[a['task_id']] = (None, self.clock())
                 self._trace('done', aid, now, kind=kind, task=a['task_id'], **extra)
                 return {'ok': True, 'message': f'Zamknięte w Vikunji: #{a["task_id"]} „{a["text"]}”.',
                         'link': r.get('link'), 'can_undo': False}
@@ -1128,13 +1144,15 @@ class WiseOne:
             try:
                 r = self.genesis.add_note(a['project'], a['text']) if self.genesis else {'error': 'brak genesis'}
             except Exception as e:  # noqa: BLE001
-                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+                r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
             if r.get('ok'):
                 self._trace('done', aid, now, kind=kind, project=a['project'], **extra)
                 suffix = ' (notatki w Genesis nie da się cofnąć).' if auto else ''
                 return {'ok': True, 'message': f'Dopisane do Genesis ({a["project"]}): {a["text"]}{suffix}', 'can_undo': False}
             self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
-            return {'ok': False, 'message': f'Błąd Genesis ({a["project"]}): {r.get("error")}.', 'can_undo': False}
+            return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
+                    'message': f'Błąd Genesis ({a["project"]}): {r.get("error")}.'
+                               + (' Notatka mogła jednak powstać.' if r.get('unsure') else '')}
         if kind == 'find_phone':
             try:
                 r = self.phone_ringer()
@@ -1150,7 +1168,7 @@ class WiseOne:
             try:
                 r = self.thread_sender(a['thread'], a['text'])
             except Exception as e:  # noqa: BLE001
-                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+                r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
             if r.get('ok'):
                 self._trace('done', aid, now, kind=kind, thread=a['thread'], **extra)
                 return {'ok': True, 'message': f'Wysłano odpowiedź do wątku „{a["title"]}” ({a["project"]}).', 'can_undo': False}
@@ -1162,12 +1180,14 @@ class WiseOne:
             try:
                 r = self.build_rerunner(a['full_name'], a['run_id'])
             except Exception as e:  # noqa: BLE001
-                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+                r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
             if r.get('ok'):
                 self._trace('done', aid, now, kind=kind, repo=a['full_name'], run_id=a['run_id'], **extra)
                 return {'ok': True, 'message': f'Ponowiono build {a["full_name"]} (#{a["run_id"]}).', 'can_undo': False}
             self._trace('failed', aid, now, kind=kind, repo=a['full_name'], run_id=a['run_id'], error=r.get('error'), **extra)
-            return {'ok': False, 'message': f'Nie udało się ponowić builda {a["full_name"]}: {r.get("error")}.', 'can_undo': False}
+            return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
+                    'message': f'Nie udało się ponowić builda {a["full_name"]}: {r.get("error")}.'
+                               + (' Mógł jednak ruszyć: zajrzyj do Forgejo.' if r.get('unsure') else '')}
         if kind == 'thread':
             tid = self._order_id(aid, now)
             at = max(a.get('at', now), now)
@@ -1186,7 +1206,7 @@ class WiseOne:
             try:
                 r = self.launcher(task, spec, '')
             except Exception as e:  # noqa: BLE001
-                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+                r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
             if r.get('thread'):
                 with self.lock:
                     self.reload_if_changed()
@@ -1230,6 +1250,7 @@ class WiseOne:
             except Exception as e:  # noqa: BLE001
                 r = {'error': f'{type(e).__name__}: {e}'[:120]}
             if r.get('ok'):
+                self.changed[undo_info['task_id']] = (None, self.clock())
                 self._trace('undone', aid, now, kind=kind, task=undo_info['task_id'], **extra)
                 return {'ok': True, 'message': f'Cofnięto: zamknięto zadanie #{undo_info["task_id"]} „{undo_info.get("text", "")}”.'}
             self._trace('undo_failed', aid, now, kind=kind, task=undo_info['task_id'], error=r.get('error'), **extra)

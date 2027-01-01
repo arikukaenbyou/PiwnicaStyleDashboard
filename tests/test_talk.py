@@ -705,12 +705,29 @@ class TestTalker(Tmp):
         # both are nearly used up: the one asked for keeps its turn
         t, calls = self.two_providers({'gemini': 92, 'sonnet': 100}, {'agy': agy, 'claude': out})
         self.assertEqual((t.answer('hej')['text'], [c[0] for c in calls]), ('Jestem.', ['agy']))
-        # a Claude model chosen on the phone fails, and the spare is Claude's too: Gemini answers
+        # Claude's week is used up: the lighter spare is tried in place of the model asked for, and Gemini answers
         t, calls = self.two_providers({'opus': 100, 'sonnet': 100}, {'agy': agy, 'claude': out})
         place = talk_place('claude-opus-5-6')
         r = t.answer('hej', place=place)
         self.assertEqual((r['text'], r['model'], [c[1] for c in calls]),
-                         ('Jestem.', 'gemini-4-neon-low', ['claude-opus-5-6', 'gemini-4-neon-low']))
+                         ('Jestem.', 'gemini-4-neon-low', ['claude-sonnet-5-6', 'gemini-4-neon-low']))
+
+    def test_a_spare_of_the_same_provider_and_no_spare(self):
+        out = json.dumps({'structured_output': {'text': 'Jestem.', 'mood': 'happy'}})
+        full = {'sonnet': 93, 'haiku': 93}  # one week for all of Claude: the lighter model makes it last
+        t, calls = self.two_providers(full, {'claude': out}, talk_model='claude-sonnet-5-6', talk_fallback='claude-haiku-5-5')
+        t.answer('hej')
+        self.assertEqual([c[1] for c in calls], ['claude-haiku-5-5'])
+        # talk_fallback = "": a model of the other provider is never asked instead
+        t, calls = self.two_providers({}, {'agy': None, 'claude': out}, talk_model='claude-sonnet-5-6', talk_fallback='')
+        self.assertIsNone(t.answer('hej', place=talk_place('gemini-4-neon-low'))['text'])
+        self.assertEqual([c[0] for c in calls], ['agy'])
+
+    def test_what_was_looked_up_first_counts_too(self):
+        t, calls = self.two_providers({}, {'agy': None, 'claude': None}, took=1)
+        t.answer('hej', place=talk_place('gemini-4-neon-low')._replace(spent=30.0))
+        self.assertEqual([c[0] for c in calls], ['agy', 'claude'])
+        self.assertLessEqual(sum(c[2] for c in calls), 60)
 
     def test_agy_keeps_no_conversation(self):
         cid = '5d4c2ecc-a344-4f62-883a-3d8f1f5192b6'
