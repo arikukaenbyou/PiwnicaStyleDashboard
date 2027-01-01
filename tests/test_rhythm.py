@@ -74,11 +74,17 @@ class TestRhythmModule(unittest.TestCase):
         for part, clear in (('morning', 'czysto'), ('evening', 'domknięte')):
             doc = rhythm.build(part, at(2027, 1, 15, 9, 0), t3={'items': []}, vik={'due': [], 'error': 'HTTP 502'})
             self.assertNotIn(clear, doc['text'] + doc['say'])
-            self.assertIn('Vikunja: brak danych', doc['text'])
+            self.assertIn('Vikunja: brak świeżych danych', doc['text'])
             doc = rhythm.build(part, at(2027, 1, 15, 9, 0), t3={'items': []}, vik={'due': []}, panels={
                 'builds': {'items': [], 'error': 'HTTP 502'}, 'now': {'error': 'timed out'}, 'updates': {'error': 'no token'}})
             self.assertNotIn(clear, doc['text'] + doc['say'])
-            self.assertIn('kalendarz, buildy: brak danych', doc['text'])  # no token: not set up, nothing is missing
+            self.assertIn('kalendarz, buildy: brak świeżych danych', doc['text'])  # no token: not set up, nothing is missing
+
+    def test_an_old_alert_does_not_pass_for_a_fresh_look(self):
+        text = rhythm.build('morning', at(2027, 1, 15, 9, 0), t3={'items': []}, vik={'due': []}, panels={
+            'updates': {'error': 'HTTP 502', 'items': [{'name': 'router', 'status': 'attention'}]}})['text']
+        self.assertIn('router', text)
+        self.assertIn('aktualizacje: brak świeżych danych', text)
 
     def test_a_server_that_went_away_in_the_night_is_not_all_clear(self):
         now, up = [at(2027, 1, 14, 20, 0)], [True]
@@ -103,7 +109,7 @@ class TestRhythmModule(unittest.TestCase):
             up[0], now[0] = False, at(2027, 1, 15, 9, 0)
             text = rhythm.build('morning', now[0], t3={'items': []}, vik={'due': []}, panels=panels())['text']
         self.assertNotIn('czysto', text)
-        self.assertIn('kalendarz, buildy, aktualizacje: brak danych', text)
+        self.assertIn('kalendarz, buildy, aktualizacje: brak świeżych danych', text)
 
     def test_the_verb_goes_with_the_number_of_threads(self):
         for n, day, evening in ((1, 'działa 1 wątek', 'pracuje jeszcze 1 wątek'), (2, 'działają 2 wątki', 'pracują jeszcze 2 wątki'),

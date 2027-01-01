@@ -135,8 +135,7 @@ def build(part, now, t3=None, vik=None, panels=None, reminders=(), launched=()):
     updates, builds = _homelab_alerts(panels)
     unknown = [name for name, src, known in (('T3', t3, waiting or working), ('Vikunja', vik, due))
                if src.get('error') and not known]
-    known = {'now': fixed_today, 'builds': builds, 'updates': updates}
-    unknown += [name for key, name in PANELS.items() if _blind((panels or {}).get(key)) and not known[key]]
+    unknown += [name for key, name in PANELS.items() if _blind((panels or {}).get(key))]
 
     if part == 'evening':
         return _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds, unknown)
@@ -204,8 +203,8 @@ def _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_n
         spoken.append('W homelabie: ' + ', '.join(sp) + '.')
 
     if unknown:  # what nobody could look at is not "all clear"
-        lines.append(f'{", ".join(unknown)}: brak danych.')
-        spoken.append(f'Nie mam teraz danych z: {", ".join(unknown)}.')
+        lines.append(f'{", ".join(unknown)}: brak świeżych danych.')
+        spoken.append(f'Nie mam teraz świeżych danych z: {", ".join(unknown)}.')
     if not lines:
         text = 'Dzień dobry! Dziś czysto — bez zaległych terminów, czekających wątków ani alertów.'
         return {'head': 'Plan na dziś', 'text': text, 'say': text, 'mood': 'happy'}
@@ -258,8 +257,8 @@ def _evening(now, waiting, working, overdue, due_today, rem_today, launched, upd
         spoken.append('Wszystko pilne na dziś wygląda na domknięte.')
 
     if unknown:
-        lines.append(f'{", ".join(unknown)}: brak danych.')
-        spoken.append(f'Nie mam teraz danych z: {", ".join(unknown)}.')
+        lines.append(f'{", ".join(unknown)}: brak świeżych danych.')
+        spoken.append(f'Nie mam teraz świeżych danych z: {", ".join(unknown)}.')
     closing = 'Co dziś domykamy, a co przerzucamy na jutro?'
     lines.append(closing)
     spoken.append(closing)
