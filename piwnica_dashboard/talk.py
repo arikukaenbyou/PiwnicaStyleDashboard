@@ -13,8 +13,11 @@ Private files (0600):
     $XDG_STATE_HOME/piwnica-dashboard/wise-one-memory.json   what she keeps for good: [{"at", "text"}]
     $XDG_RUNTIME_DIR/piwnica-dashboard/wise-one-say/         sentences waiting for the running dashboard
 
-Asked to do something, she can only propose it: the answer carries one action, which wise_one.py shows under
-her words and does after a click (actions.py).
+`agy` (the gemini-* models) has no switch for not keeping a conversation: what it stored of one is removed
+right after the answer (forget_agy).
+
+Asked to do something, she can only propose it: the answer carries one action. wise_one.py does a small one at
+once, with "Cofnij" ([wise_one] auto_actions), and shows the others under her words for a click (actions.py).
 
 With [wise_one] link_url her memory is shared with a server (memory_link.py): what it knows about her and
 the owner joins the message, and the exchanges here are sent there after each answer.
@@ -26,6 +29,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -79,7 +83,9 @@ SCHEMA = {
     'additionalProperties': False,
 }
 EMPTY = {'text': None, 'mood': 'neutral', 'remember': [], 'forget': [], 'action': None, 'error': None, 'ms': None, 'cost': None,
-         'actions': [], 'home_actions': [], 'note': None, 'requested_model': None, 'fallback_reason': None}  # note: what the answer changed in her memory, shown under it
+         'actions': [], 'home_actions': [], 'note': None, 'requested_model': None, 'fallback_reason': None,
+         'web': False}  # note: what the answer changed in her memory, shown under it; web: it read the web on the way
+FIRST_TRY = 0.6  # of talk_timeout for the first model when another provider can be asked after it
 FORGET_MAX = 5  # remembered things one answer may drop
 NO_ANSWER = 'pusta odpowiedź'  # the reason when the CLI gave none of its own
 TIRED = 'Na dziś wystarczy rozmów: doszłyśmy do dziennego limitu (talk_daily w konfiguracji).'
@@ -468,7 +474,7 @@ def command(claude, model, system_file, effort='low', tools=(), kinds=(), shape=
     by default). The message comes on stdin, the system prompt from a private file."""
     cmd = [claude, '-p', '--model', model, '--effort', effort, '--system-prompt-file', system_file,
            '--tools', ','.join(tools), '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence',
-           '--output-format', 'json', '--json-schema', json.dumps(shape or schema(kinds))]
+           '--output-format', 'stream-json', '--verbose', '--json-schema', json.dumps(shape or schema(kinds))]
     if tools:  # nobody is there to answer a permission prompt: the named tools are allowed, the rest denied
         cmd += ['--allowedTools', ','.join(tools), '--permission-prompts', 'none']
     return cmd
@@ -497,13 +503,11 @@ def agy_model(model):
 
 def agy_settings(tools=()):
     """Session-only settings JSON for `agy --settings`: deny shell, files, MCP and browser; allow read_url
-    only when WebFetch is explicitly enabled in talk_tools."""
+    only when WebFetch is explicitly enabled in talk_tools. Its search has no such rule (1.6.7): an answer
+    that used it is marked 'web', whatever talk_tools says."""
     deny = list(AGY_DENY)
     allow = []
-    if 'WebFetch' in tools:
-        allow.append('read_url(*)')
-    else:
-        deny.append('read_url(*)')
+    (allow if 'WebFetch' in tools else deny).append('read_url(*)')
     perms = {'deny': deny, **({'allow': allow} if allow else {})}
     return json.dumps({
         'toolPermission': 'strict',
@@ -566,18 +570,37 @@ def _structured(v, fallback_text):
     return parsed if isinstance(parsed, dict) else {'text': fallback_text}
 
 
+def _events(stdout):
+    """The JSON objects of a stream of lines; anything else in it is passed over."""
+    for line in (stdout or '').splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(doc, dict):
+            yield doc
+
+
+def _reads_web(event):
+    """Whether this line of `claude`'s stream is a call of one of WEB_TOOLS."""
+    content = (event.get('message') or {}).get('content') if isinstance(event.get('message'), dict) else None
+    return any(isinstance(c, dict) and c.get('type') == 'tool_use' and c.get('name') in WEB_TOOLS
+               for c in (content if isinstance(content, list) else ()))
+
+
 def parse(stdout, text_max=TEXT_MAX):
-    """The answer in `claude -p --output-format json`: a copy of EMPTY filled in, 'text' None and the CLI's
-    own complaint in 'error' when it is not an answer; None when it is not that JSON at all."""
-    try:
-        doc = json.loads(stdout)
-    except (ValueError, TypeError):
-        return None
-    if not isinstance(doc, dict):
+    """The answer in `claude -p --output-format stream-json` (or `json`, its last line): a copy of EMPTY filled
+    in, 'text' None and the CLI's own complaint in 'error' when it is not an answer; None when it is neither."""
+    doc, web = None, False
+    for event in _events(stdout):
+        web = web or _reads_web(event)
+        if event.get('type', 'result') == 'result':
+            doc = event
+    if doc is None:
         return None
     result = doc['result'].strip() if isinstance(doc.get('result'), str) else ''
     v = _structured(doc.get('structured_output'), result)
-    out = dict(EMPTY, remember=[], forget=[], ms=doc.get('duration_ms'), cost=doc.get('total_cost_usd'))
+    out = dict(EMPTY, remember=[], forget=[], ms=doc.get('duration_ms'), cost=doc.get('total_cost_usd'), web=web)
     failed = doc.get('is_error') or doc.get('subtype') not in (None, 'success')  # e.g. error_max_turns
     if failed or not _fill_answer(v, out, text_max):
         why = _s(doc['subtype'], 60) if failed and doc.get('subtype') else NO_ANSWER
@@ -587,17 +610,10 @@ def parse(stdout, text_max=TEXT_MAX):
 
 def parse_agy(stdout, text_max=TEXT_MAX):
     """The answer in `agy --output-format stream-json` (or `json`): a copy of EMPTY filled in, or None."""
-    res = None
-    for line in (stdout or '').splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            doc = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(doc, dict):
-            continue
+    res, web = None, False
+    for doc in _events(stdout):
+        step = doc.get('step_update')
+        web = web or (isinstance(step, dict) and step.get('step_type') == 'tool')  # the web is all she has there
         if doc.get('event') == 'result' and isinstance(doc.get('result'), dict):
             res = doc['result']
         elif 'status' in doc and ('response' in doc or 'structured_output' in doc or 'error' in doc):
@@ -606,7 +622,7 @@ def parse_agy(stdout, text_max=TEXT_MAX):
         return None
     dur = res.get('duration_seconds')
     ms = round(float(dur) * 1000) if isinstance(dur, (int, float)) and not isinstance(dur, bool) else None
-    out = dict(EMPTY, remember=[], forget=[], ms=ms)
+    out = dict(EMPTY, remember=[], forget=[], ms=ms, web=web)
     response = res['response'].strip() if isinstance(res.get('response'), str) else ''
     err = res['error'].strip() if isinstance(res.get('error'), str) else ''
     failed = res.get('status') not in (None, 'SUCCESS') or bool(err)
@@ -637,19 +653,47 @@ def ask(msg, system_file, claude='claude', model='claude-sonnet-5-6', effort='lo
     return r
 
 
+def agy_conversation(stdout):
+    """The id under which `agy` keeps this conversation on disk, None when it did not get that far."""
+    for doc in _events(stdout):
+        cid = doc.get('conversation_id')
+        if isinstance(cid, str) and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', cid):
+            return cid
+    return None
+
+
+def forget_agy(cid, agy='agy', run=subprocess.run, env=None):
+    """Removes one conversation from `agy`'s own store: it holds the persona, her memory and the owner's words
+    in the clear. Its `clean` leaves the transcript in brain/<id> behind, which goes here."""
+    base = os.environ if env is None else env
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        run([agy, 'conversations', 'clean', '--yes', cid], capture_output=True, text=True, timeout=20, env=agy_env(env))
+    if base.get('HOME'):
+        shutil.rmtree(os.path.join(base['HOME'], '.gemini', 'antigravity-cli', 'brain', cid), ignore_errors=True)
+
+
 def ask_agy(msg, system_text, agy='agy', model='gemini-4-neon-low', effort='low', tools=(), timeout=90,
-            run=subprocess.run, cwd=None, kinds=(), shape=None, text_max=TEXT_MAX, env=None):
-    """One `agy` headless stream-json call for the message: same return shape as ask()."""
+            run=subprocess.run, cwd=None, kinds=(), shape=None, text_max=TEXT_MAX, env=None, later=None):
+    """One `agy` headless stream-json call for the message: same return shape as ask(). `later` runs what need
+    not hold up the answer: removing the conversation `agy` has just stored."""
     payload = json.dumps({'event': 'user', 'message': {'content': f'{system_text}\n\n{msg}'}}, ensure_ascii=False) + '\n'
+    said = ''
     try:
-        p = run(agy_command(agy, model, effort, tools, kinds, shape, timeout), input=payload,
-                capture_output=True, text=True, timeout=timeout + 15, cwd=cwd, env=agy_env(env))
+        # its own limit comes first: then it says why, and leaves nothing running
+        p = run(agy_command(agy, model, effort, tools, kinds, shape, max(1, timeout - 3)), input=payload,
+                capture_output=True, text=True, timeout=timeout, cwd=cwd, env=agy_env(env))
+        said = p.stdout
     except FileNotFoundError:
         return dict(EMPTY, error=f'nie znajduję polecenia {agy}')
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        said = e.stdout.decode(errors='replace') if isinstance(e.stdout, bytes) else e.stdout or ''
         return dict(EMPTY, error=f'brak odpowiedzi w {timeout:g} s')
     except (OSError, subprocess.SubprocessError) as e:
         return dict(EMPTY, error=f'{type(e).__name__}: {e}'[:160])
+    finally:
+        cid = agy_conversation(said)
+        if cid:
+            (later or (lambda fn: fn()))(lambda: forget_agy(cid, agy, run, env))
     r = parse_agy(p.stdout, text_max)
     if r is None or (p.returncode != 0 and (r['text'] or r['error'] == NO_ANSWER)):
         return dict(EMPTY, error=f'agy exit {p.returncode}: {(p.stderr or p.stdout or "").strip()[-140:]}')
@@ -727,12 +771,21 @@ class Talker:
         return val
 
     def model(self, asked=None):
-        """The model asked for or talk_model, or the lighter talk_fallback once the week's limit for it is at
-        limit_gate."""
+        """The model asked for or talk_model, or talk_fallback once the week's limit for it is at limit_gate and
+        the one for talk_fallback is not."""
         model = asked or self._live('talk_model', 'claude-sonnet-5-6')
         spare = self._live('talk_fallback', 'claude-haiku-5-5')
+        return spare if spare and self._spent(model) and not self._spent(spare) else model
+
+    def _spent(self, model):
         pct = self.week(family(model))
-        return spare if spare and pct is not None and pct >= float(self.sec.get('limit_gate', 90)) else model
+        return pct is not None and pct >= float(self.sec.get('limit_gate', 90))
+
+    def _other(self, failed, asked):
+        """A model of the other provider, for when one has an outage or has run out; None without one."""
+        named = (self._live('talk_fallback', 'claude-haiku-5-5'), self._live('talk_model', 'claude-sonnet-5-6'), asked)
+        other = [m for m in named if m and is_agy(m) != is_agy(failed)]
+        return next((m for m in other if not self._spent(m)), other[0] if other else None)
 
     def tools(self):
         return [t for t in self.sec.get('talk_tools') or () if t in WEB_TOOLS]
@@ -758,7 +811,7 @@ class Talker:
             os.remove(self._system_path())
         self.system_text = None
 
-    def _ask_one(self, model, msg, tools, shared, kinds, place):
+    def _ask_one(self, model, msg, tools, shared, kinds, place, timeout):
         if is_agy(model):
             sys_text = system(persona(self.sec.get('persona_file'), shared.get('persona') or ''),
                               tools, self.link is not None, kinds, place and place.rules)
@@ -769,13 +822,13 @@ class Talker:
                        or program(agy_cfg if agy_cfg != 'auto' else 'agy')
                        or (agy_cfg if agy_cfg and agy_cfg != 'auto' else 'agy'))
             return ask_agy(msg, sys_text, agy=agy_bin, model=model, effort=self.sec.get('talk_effort', 'low'),
-                           tools=tools, timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=run_dir,
+                           tools=tools, timeout=timeout, run=self.run, cwd=run_dir,
                            kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX,
-                           env=self.env)
+                           env=self.env, later=self.spawn)
         path = self.system_file(tools, shared.get('persona') or '', kinds, place and place.rules)
         return ask(msg, path, claude=program(self.sec.get('claude', 'claude')) or 'claude', model=model,
                    effort=self.sec.get('talk_effort', 'low'), tools=tools,
-                   timeout=float(self.sec.get('talk_timeout', 90)), run=self.run, cwd=os.path.dirname(path),
+                   timeout=timeout, run=self.run, cwd=os.path.dirname(path),
                    kinds=kinds, shape=place and place.shape, text_max=place.text_max if place else TEXT_MAX)
 
     def answer(self, said, now=None, place=None):
@@ -808,17 +861,21 @@ class Talker:
         try:
             knows = self.facts(now) + genesis.facts(self.gen, said) + (place.knows if place else [])
             msg = prompt(said, now, knows, notes, recent, shared.get('lessons') or (), shared.get('summaries') or ())
-            r = self._ask_one(model, msg, tools, shared, kinds, place)
-            # Cross-provider fallback (e.g. Gemini Neon <-> Claude Sonnet) so one provider's outage or quota
-            # never locks the owner out of Wise One.
-            spare = self._live('talk_fallback', 'claude-haiku-5-5')
-            if not r['text'] and spare and spare != model and is_agy(spare) != is_agy(model):
+            # One provider's outage or quota must not leave the owner without an answer. Both tries together
+            # stay within talk_timeout: whoever waits (the phone) gives up soon after it.
+            total, t0 = float(self.sec.get('talk_timeout', 90)), self.clock()
+            spare = self._other(model, asked)
+            r = self._ask_one(model, msg, tools, shared, kinds, place, total * FIRST_TRY if spare else total)
+            left = total - max(0.0, self.clock() - t0)
+            if not r['text'] and spare and left >= 10:
                 self.log(f'piwnica-dashboard: wise one talk on {model} failed ({r["error"]}), trying {spare}')
-                r2 = self._ask_one(spare, msg, tools, shared, kinds, place)
+                r2 = self._ask_one(spare, msg, tools, shared, kinds, place, left)
                 if r2['text']:
                     r, model = r2, spare
                     requested_model = asked
                     fallback_reason = 'error'
+                else:
+                    r['error'] = _s(f'{r["error"]}; {spare}: {r2["error"]}', 240)
         except OSError as e:  # the private file could not be written
             r = dict(EMPTY, error=f'{type(e).__name__}: {e}'[:160])
         if not kinds:
