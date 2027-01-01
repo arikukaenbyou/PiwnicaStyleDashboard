@@ -4,11 +4,13 @@ bubble and no voice, even while [wise_one] in_games = true.
 Three checks, all local (nothing of a window title or MPRIS track is ever stored, logged or sent to a
 model -- this module only answers True or False):
 1. A dedicated local video player is running in /proc (mpv, vlc, jellyfin-media-player, celluloid, ...).
+   One that says over MPRIS what it does is believed: paused or stopped is not watching.
 2. A session D-Bus MPRIS player is currently Playing: any video player, or a browser whose title/URL
    names a streaming site / episode (Jellyfin, Netflix, S4:E11, Odcinek 11, ...) or whose media is
    video-length (>= 10 min) with no music artist.
 3. A visible (non-minimized) X11 window of a video player, or of a browser that is either fullscreen
-   on any monitor (even without focus) or whose title names a streaming site / episode.
+   on any monitor (even without focus) or whose title names a streaming site / episode while that
+   browser is Playing (an open Jellyfin tab on its own is not watching).
 
 Fullscreen games are deliberately not matched here, so [wise_one] in_games keeps working for games.
 """
@@ -46,8 +48,8 @@ MEDIA_RE = re.compile(
 LONG_VIDEO_US = 600_000_000  # 10 min in MPRIS microseconds: episodes (~24 min) and movies, not songs
 
 
-def player_running(proc='/proc'):
-    """True when a dedicated local video player is running."""
+def player_running(proc='/proc', idle=()):
+    """True when a dedicated local video player is running, other than those in `idle` (see idle_players)."""
     try:
         pids = [p for p in os.listdir(proc) if p.isdigit()]
     except OSError:
@@ -61,14 +63,18 @@ def player_running(proc='/proc'):
         if not cmd:
             continue
         exe = cmd.split(b'\0', 1)[0].rsplit(b'/', 1)[-1].decode(errors='ignore').lower()
-        if exe in VIDEO_PLAYERS:
+        if exe in VIDEO_PLAYERS and exe not in idle:
             return True
     return False
 
 
+def _mpris_tail(bus_name):
+    return bus_name.removeprefix('org.mpris.MediaPlayer2.').split('.')[0].lower()
+
+
 def _mpris_kind(bus_name):
     """'video', 'browser', or None for an org.mpris.MediaPlayer2.<tail> bus name."""
-    tail = bus_name.removeprefix('org.mpris.MediaPlayer2.').split('.')[0].lower()
+    tail = _mpris_tail(bus_name)
     if tail in VIDEO_PLAYERS or tail in VIDEO_WINDOW_CLASSES or 'jellyfin' in tail:
         return 'video'
     if tail in BROWSERS:
@@ -135,10 +141,14 @@ def _gio_mpris_players():
     return out
 
 
-def mpris_watching(players=None):
-    """True when any MPRIS player is actively playing video/anime."""
-    items = _gio_mpris_players() if players is None else players()
-    return any(is_mpris_media(bus, status, meta) for bus, status, meta in items)
+def idle_players(items):
+    """Names of the video players that are on the bus and none of whose instances plays."""
+    tails = {_mpris_tail(bus) for bus, _, _ in items if _mpris_kind(bus) == 'video'}
+    return tails - {_mpris_tail(bus) for bus, status, _ in items if status == 'Playing'}
+
+
+def browser_playing(items):
+    return any(status == 'Playing' and _mpris_kind(bus) == 'browser' for bus, status, _ in items)
 
 
 def parse_xprop(text):
@@ -156,49 +166,64 @@ def parse_xprop(text):
     return classes, states, title
 
 
-def is_media_window(classes, states, title):
+def is_media_window(classes, states, title, playing=True, idle=()):
     """True for a visible (non-hidden) video player window, a fullscreen browser on any monitor, or a
-    windowed browser showing Jellyfin / Netflix / an episode."""
+    windowed browser showing Jellyfin / Netflix / an episode while a browser is `playing`."""
     if '_NET_WM_STATE_HIDDEN' in states:
         return False
     cls = set(classes)
-    if cls & VIDEO_WINDOW_CLASSES or any('jellyfin' in c or 'netflix' in c for c in cls):
-        return True
-    if cls & BROWSERS:
+    if cls & BROWSERS:  # first: an installed web app (Jellyfin, Netflix) is a browser window too
         if '_NET_WM_STATE_FULLSCREEN' in states:
             return True
-        if title and MEDIA_RE.search(title):
-            return True
-    return False
+        named = any('jellyfin' in c or 'netflix' in c for c in cls) or bool(title and MEDIA_RE.search(title))
+        return playing and named
+    players = {c for c in cls if c in VIDEO_WINDOW_CLASSES or 'jellyfin' in c}
+    return bool(players) and not players & set(idle)
 
 
-def window_watching(run=subprocess.run):
-    """True when any visible X11 window is a video player, a fullscreen browser, or a streaming/episode tab."""
+def _xprop(run, *args):
     try:
-        root = run(['xprop', '-root', '_NET_CLIENT_LIST'], capture_output=True, text=True, timeout=1).stdout
+        return run(['xprop', *args], capture_output=True, text=True, timeout=1).stdout or ''
     except (OSError, subprocess.SubprocessError, ValueError):
-        return False
-    for wid in re.findall(r'0x[0-9a-f]+', root):
-        try:
-            out = run(['xprop', '-id', wid, 'WM_CLASS', '_NET_WM_STATE', '_NET_WM_NAME', 'WM_NAME'],
-                      capture_output=True, text=True, timeout=1).stdout
-        except (OSError, subprocess.SubprocessError, ValueError):
+        return ''
+
+
+def window_watching(run=subprocess.run, playing=True, idle=(), classes=None):
+    """True when any visible X11 window is a video player, a fullscreen browser, or a streaming/episode tab.
+    `classes` ({window id: WM_CLASS}) is kept between calls: a window does not change its class, so only
+    browsers and players are asked again, not every window on the desktop."""
+    classes = {} if classes is None else classes
+    wids = re.findall(r'0x[0-9a-f]+', _xprop(run, '-root', '_NET_CLIENT_LIST'))
+    for gone in set(classes) - set(wids):
+        del classes[gone]
+    for wid in wids:
+        known = classes.get(wid)
+        if known is not None and not any(c in BROWSERS or c in VIDEO_WINDOW_CLASSES or 'jellyfin' in c for c in known):
             continue
-        if is_media_window(*parse_xprop(out)):
+        cls, states, title = parse_xprop(_xprop(run, '-id', wid, 'WM_CLASS', '_NET_WM_STATE', '_NET_WM_NAME', 'WM_NAME'))
+        if cls:  # a window that has just opened may not have one yet
+            classes[wid] = cls
+        if is_media_window(cls, states, title, playing, idle):
             return True
     return False
 
 
-def watching(proc='/proc', players=None, run=subprocess.run):
+def watching(proc='/proc', players=None, run=subprocess.run, classes=None):
     """True when the owner appears to be watching video/anime (local player, MPRIS or X11 window)."""
-    return player_running(proc) or mpris_watching(players) or window_watching(run)
+    items = (players or _gio_mpris_players)()
+    if any(is_mpris_media(bus, status, meta) for bus, status, meta in items):
+        return True
+    idle = idle_players(items)
+    return player_running(proc, idle) or window_watching(run, browser_playing(items), idle, classes)
 
 
 class MediaWatcher:
     """Checks watching() in its own daemon thread so X11/D-Bus polling never stalls the GTK frame loop."""
 
-    def __init__(self, check=watching, interval=2.0):
-        self.check, self.interval = check, max(0.5, float(interval))
+    def __init__(self, check=None, interval=2.0):
+        classes = {}
+        self.check = check or (lambda: watching(classes=classes))
+        self.interval = max(0.5, float(interval))
         self.active = False
         self._stop = threading.Event()
         self._thread = None
