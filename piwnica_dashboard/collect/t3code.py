@@ -122,13 +122,17 @@ def waiting(home=DEFAULT_HOME, now=None, max_age_days=7, connect=sqlite3.connect
             con.close()
     except sqlite3.Error as e:
         return {'items': [], 'error': f'T3 Code state: {e}'[:120]}
-    items = []
+    items, threads = [], []
     for r in rows:
         try:
             pay = json.loads(r.get('payload_json') or '{}')
         except ValueError:
             pay = None
         r['payload'] = pay if isinstance(pay, dict) else {}
+        lineage = r['payload'].get('lineage') or {}
+        if not lineage.get('relationshipToParent') and not lineage.get('parentThreadId'):
+            threads.append({'id': r['thread_id'], 'title': r.get('title') or '?', 'project': r.get('project') or '',
+                            'status': r.get('status') or '', 'at': iso_ts(r.get('updated_at')) or 0})
         kind = classify(r, now)
         if kind is None:
             continue
@@ -137,8 +141,10 @@ def waiting(home=DEFAULT_HOME, now=None, max_age_days=7, connect=sqlite3.connect
                       'link': LINK.format(env=env, thread=r['thread_id']) if env else '',
                       'run': r.get('run_id') or '', 'at': iso_ts(r.get('completed_at')) or iso_ts(r.get('updated_at')) or 0})
     items.sort(key=lambda it: (KINDS.index(it['kind']), -it['at']))
+    threads.sort(key=lambda t: -t['at'])
     here, working = in_hand(rows, now)
-    return {'items': items, 'here': here, 'working': working, 'link_base': LINK.format(env=env, thread='').rstrip('/') if env else '', 'error': None}
+    return {'items': items, 'threads': threads[:25], 'here': here, 'working': working,
+            'link_base': LINK.format(env=env, thread='').rstrip('/') if env else '', 'error': None}
 
 
 class T3Collector:

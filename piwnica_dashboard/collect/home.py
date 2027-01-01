@@ -10,6 +10,7 @@ import http.client
 import os
 import re
 import socket
+import threading
 import time
 
 from .poll import send_json
@@ -58,6 +59,8 @@ class Lights:
         self.send, self.clock, self.sleep = send, clock, sleep
         self.items, self.error = [], None  # what is known, without asking
         self.next = 0.0
+        self._lock = threading.Lock()
+        self._refreshing = False
 
     @classmethod
     def from_config(cls, sec):
@@ -82,6 +85,27 @@ class Lights:
         except (OSError, ValueError, http.client.HTTPException) as e:
             self.items, self.error = [], _why(e)
             self.next = now + PAUSE
+
+    def look_async(self):
+        """Returns immediately with cached lights and refreshes in the background when stale (cold call is sync)."""
+        if not self.items and not self.error and self.next == 0.0:
+            self.look()
+            return
+        if self.clock() < self.next:
+            return
+        with self._lock:
+            if self._refreshing:
+                return
+            self._refreshing = True
+
+        def _bg():
+            try:
+                self.look()
+            finally:
+                with self._lock:
+                    self._refreshing = False
+
+        threading.Thread(target=_bg, name='wise-one-lights', daemon=True).start()
 
     def turn(self, light, on):
         """Switches one light: {'ok': True} once Home Assistant says it is so; else {'error'} -- with 'sent' when the

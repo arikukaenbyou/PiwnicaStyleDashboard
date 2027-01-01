@@ -6,7 +6,7 @@ import re
 import time
 from datetime import datetime
 
-from .poll import Poller, get_json
+from .poll import Poller, get_json, send_json
 
 DISPLAY_NAMES = {
     'luneta': 'Luneta',
@@ -190,6 +190,7 @@ class BuildsCollector:
             'repo': short,
             'full_name': full,
             'name': display_name,
+            'run_id': primary.get('id'),
             'version': version,
             'ref': pref,
             'status': status,
@@ -252,3 +253,29 @@ class BuildsCollector:
         out['age'] = self.clock() - p.at if p.at else None
         out['error'] = p.error
         return out
+
+
+def rerun_build(forgejo_url, tok, full_name, run_id, send=send_json):
+    """Reruns an existing Forgejo Actions workflow run: {'ok': True} or {'error'}."""
+    base = (forgejo_url or '').rstrip('/')
+    if not base or not tok:
+        return {'error': 'no token' if base else 'no forgejo_url'}
+    if not isinstance(full_name, str) or not re.fullmatch(r'[A-Za-z0-9._-]+/[A-Za-z0-9._-]+', full_name):
+        return {'error': 'nieprawidłowe repozytorium'}
+    try:
+        rid = int(run_id)
+    except (TypeError, ValueError):
+        return {'error': 'nieprawidłowy numer builda'}
+    if rid <= 0:
+        return {'error': 'nieprawidłowy numer builda'}
+    try:
+        send(f'{base}/api/v1/repos/{full_name}/actions/runs/{rid}/rerun',
+             headers={'Authorization': f'token {tok}'}, timeout=12, method='POST', body={}, max_bytes=1 << 20, total=15)
+    except OSError as e:
+        msg = str(e)
+        if msg.startswith('HTTP 403'):
+            return {'error': 'token Forgejo nie ma uprawnień do ponowienia builda'}
+        return {'error': f'{msg if msg.startswith("HTTP ") else f"{type(e).__name__}: {e}"}'[:120]}
+    except Exception as e:  # noqa: BLE001
+        return {'error': f'{type(e).__name__}: {e}'[:120]}
+    return {'ok': True, 'repo': full_name, 'run_id': rid}

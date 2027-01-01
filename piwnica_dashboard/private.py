@@ -38,6 +38,22 @@ def write(path, text):
         raise
 
 
+def write_bytes(path, data):
+    """Binary equivalent of write(): private (0600), replaced in one step."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f'{path}.{os.getpid()}.tmp'
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            os.fchmod(fd, 0o600)
+            f.write(data)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
 def append(path, line):
     """One more line at the end of a private file."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)

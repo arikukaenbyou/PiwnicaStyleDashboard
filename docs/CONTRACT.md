@@ -25,12 +25,14 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `GET /api/v1/tasks` | Vikunja | plik `[wise_one] token_file`, inaczej zmienna `VIKUNJA_API_TOKEN` | 10 s | Wise One 300 s, kowadło `[anvil] interval` 60 s; po błędach coraz rzadziej, do 1 h |
 | `GET /api/v1/tasks/{id}/comments` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One |
 | `GET /api/v1/projects` | Vikunja | jak wyżej | 10 s | razem z listą zadań Wise One, najwyżej raz na godzinę |
-| `PUT /api/v1/projects/{id}/tasks` | Vikunja | jak wyżej, token z prawem tworzenia zadań | 10 s, treść odpowiedzi 15 s | tylko po kliknięciu „Tak” pod propozycją zadania; bez ponawiania |
+| `PUT /api/v1/projects/{id}/tasks` | Vikunja | jak wyżej, token z prawem tworzenia zadań | 10 s, treść odpowiedzi 15 s | od razu (gdy w `auto_actions`, z „Cofnij”) albo po kliknięciu „Tak”; bez ponawiania |
+| `POST /api/v1/tasks/{id}` | Vikunja | jak wyżej, token z prawem edycji zadań | 10 s, treść odpowiedzi 15 s | po potwierdzeniu zamknięcia zadania (`task_close`) albo po „Cofnij” dla nowo dodanego zadania; bez usuwania |
 | `POST /api/template` | Home Assistant | token długoterminowy: plik `[wise_one] ha_token_file` | 3 s, treść odpowiedzi 4 s | przed odpowiedzią w rozmowie na pulpicie, najwyżej raz na 20 s; po błędzie przerwa 60 s |
 | `POST /api/services/light/{service}` | Home Assistant | jak wyżej | jak wyżej | tylko po kliknięciu „Tak” pod propozycją światła; bez ponawiania |
 | `GET /api/states/{entity_id}` | Home Assistant | jak wyżej | jak wyżej | do 3 razy po przełączeniu światła |
 | `GET /api/v1/repos/{full}/actions/runs` | Forgejo | plik `[builds] token_file`, inaczej `FORGEJO_API_KEY` (ze środowiska albo z `.env.local` instalacji afterlife) | 10 s | `[builds] interval`, 30 s |
 | `GET /api/v1/repos/{full}/actions/runs/{id}/jobs` | Forgejo | jak wyżej | 8 s | jak wyżej |
+| `POST /api/v1/repos/{full}/actions/runs/{id}/rerun` | Forgejo | jak wyżej, token z prawem uruchamiania Actions | 12 s, treść odpowiedzi 15 s | tylko po potwierdzeniu właściciela (i odcisku palca w telefonie); nigdy ze stacji |
 | `GET /api/v1/repos/{full}/tags` | Forgejo | jak wyżej | 5 s | jak wyżej |
 | `GET /api/v1/repos/{full}/contents/{path}` | Forgejo | jak wyżej | 5 s | tylko gdy nie ma wersji z tagu ani z tytułu |
 | `GET /api/v1/admin/actions/runners` | Forgejo | jak wyżej (token administratora) | 8 s | jak wyżej |
@@ -270,21 +272,34 @@ kolei, nigdy dwa zapytania naraz, więc starsza lista `notes` nie przyjdzie po n
 Kod: `piwnica_dashboard/phone.py`. Tu serwerem jest Piwnica, a pyta aplikacja Companion właściciela. Działa dopiero
 po wpisaniu `[wise_one] phone_listen` (adres tego komputera w sieci domowej, port domyślnie 8791).
 
-Tylko dla właściciela: po drugiej stronie jest `claude -p` na jego logowaniu. Każde zapytanie niesie
-`Authorization: Bearer <token>` z pliku `[wise_one] phone_token_file` i przychodzi z adresu prywatnego (dom albo VPN).
-Token i kod QR `companion://wise-one?url=…&token=…` robi `piwnica-dashboard phone`, a `--new` unieważnia poprzedni.
-To zwykłe HTTP: portu nie przekierowuje się do internetu.
+Tylko dla właściciela: po drugiej stronie jest `claude -p` (albo `agy` dla Gemini) na jego logowaniu. Każde zapytanie niesie
+`Authorization: Bearer <token>` z pliku `[wise_one] phone_token_file` (albo osobnego `[wise_one] phone_station_token_file`
+dla lekkiej stacji głosowej) i przychodzi z adresu prywatnego (dom albo VPN). Token i kod QR
+`companion://wise-one?url=…&token=…` robi `piwnica-dashboard phone` (`--stacja` dla tokenu stacji, `--new` unieważnia
+poprzedni). To zwykłe HTTP: portu nie przekierowuje się do internetu.
 
-`GET /wise-one/status`: czy dom odpowiada i jakie modele można wybrać.
+`GET /wise-one/status`: czy dom odpowiada, jaka jest rola tokenu (`phone` albo `stacja`), jakie modele można wybrać
+(pełna lista `models` i trzy skróty `quickModels`: Neon / Sonnet / Opus) oraz aktywne akcje.
 
 <!-- przyklad: phone-status -->
 ```json
 {
-  "ok": true, "name": "Wise One", "model": "claude-sonnet-5-6",
+  "ok": true, "name": "Wise One", "role": "phone", "model": "claude-sonnet-5-6",
   "models": [
-    {"id": "claude-sonnet-5-6", "label": "Sonnet 5.6"}, {"id": "claude-opus-5-6", "label": "Opus 5.6"},
-    {"id": "claude-haiku-5-5", "label": "Haiku 5.5"}, {"id": "claude-fable-5-2", "label": "Fable 5.2"}
-  ]
+    {"id": "claude-sonnet-5-6", "label": "Sonnet 5.6"},
+    {"id": "gemini-4-neon-low", "label": "Gemini 4 Neon (low)"},
+    {"id": "gemini-4-neon-medium", "label": "Gemini 4 Neon (medium)"},
+    {"id": "gemini-4-neon-high", "label": "Gemini 4 Neon (high)"},
+    {"id": "claude-opus-5-6", "label": "Opus 5.6"},
+    {"id": "claude-haiku-5-5", "label": "Haiku 5.5"},
+    {"id": "claude-fable-5-2", "label": "Fable 5.2"}
+  ],
+  "quickModels": [
+    {"key": "neon", "id": "gemini-4-neon-low", "label": "Neon"},
+    {"key": "sonnet", "id": "claude-sonnet-5-6", "label": "Sonnet"},
+    {"key": "opus", "id": "claude-opus-5-6", "label": "Opus"}
+  ],
+  "stt": false, "homeActions": [], "autoActions": []
 }
 ```
 
@@ -296,6 +311,8 @@ To zwykłe HTTP: portu nie przekierowuje się do internetu.
 | `rules` | tekst, do 12 000 znaków | ściąga aplikacji: jak działa i jak zapisywać jej akcje; trafia do promptu systemowego |
 | `context` | tekst, do 16 000 znaków | co pokazuje telefon; trafia do wiadomości jako dane. Bez modułu „Życie”: pilnuje tego aplikacja |
 | `model` | tekst | jeden z `models[].id`; puste = `model` ze statusu |
+| `voice` | bool (opcjonalne) | `true` w rozmowie głosowej: krótsze, naturalne odpowiedzi (1–2 zdania do przeczytania na głos) |
+| `gameServers` | tablica (opcjonalne) | lista serwerów gier z `canRestart` z telefonu (pomijana dla tokenu stacji) |
 
 Dłuższy tekst jest przycinany. Historii rozmowy telefon nie wysyła: Wise One ma ją w swoim dzienniku, wspólnym
 z pulpitem.
@@ -310,16 +327,37 @@ z pulpitem.
 {
   "ok": true, "text": "Proponuję jutro o 18.", "mood": "happy",
   "actions": [{"kind": "add_quest", "line": "jutro o 18 pranie 15m #dom"}],
-  "note": null, "model": "claude-sonnet-5-6", "ms": 2400
+  "homeActions": [], "autoActions": [],
+  "note": null, "model": "claude-sonnet-5-6", "modelLabel": "Sonnet 5.6", "ms": 2400
 }
 ```
 
-`actions[]` to propozycje modelu, najwyżej 8. Sprawdza je i wykonuje aplikacja, każdą po dotknięciu. `note` mówi, co
-odpowiedź zmieniła w trwałej pamięci. `model` bywa inny niż wybrany, gdy tygodniowy limit jest bliski (`limit_gate`).
+`actions[]` to propozycje akcji w samej aplikacji, najwyżej 8. `autoActions[]` to drobne akcje z `[wise_one] auto_actions`
+(najwyżej 2 na odpowiedź, tylko spośród `light`, `remind`, `task`, `genesis_note`) wykonane od razu z wynikiem od kodu
+i flagą `canUndo` (`genesis_note` zawsze `canUndo: false`). `POST /wise-one/undo` z `{"id": "<id>"}` cofa jedną taką
+akcję (przypomnienie usuwa ze stanu, światło wraca do poprzedniego stanu, nowe zadanie w Vikunji zamyka bez usuwania).
 
-Błąd to `{"ok": false, "error": "<słowo>", "message": "<zdanie po polsku>"}`: 400 `bad_request` albo `unknown_model`,
-401 `bad_token`, 403 `not_home`, 404 `not_found`, 411 i 413 za duże zapytanie albo bez długości, 429 `busy` (jedno
-pytanie naraz), 503 `no_answer` (Claude nie odpowiedział), 500 `internal`.
+`homeActions[]` to zweryfikowane propozycje akcji wymagających dotknięcia (`thread`, `thread_reply`, `task_close`,
+`build_rerun`, `game_restart`, a także akcje wyłączone z `auto_actions`), najwyżej 4, zapisane po stronie komputera
+z 15-minutowym czasem ważności. Dla `thread` obiekt niesie `model` i `models[]`, dla `build_rerun` i `game_restart`
+flagę `requiresBiometric: true` (a dla `game_restart` również `clientSide: true` i `target`, bo restart wykonuje sama
+aplikacja). Zatwierdzenie dotknięciem wysyła `POST /wise-one/act` z `{"id": "<id>"}` (opcjonalnie `model` dla `thread`
+albo `clientResult` dla `game_restart`; jednorazowe wykonanie, z pełnym wpisem w `wise-one-actions.jsonl`).
+Token stacji (`role: "stacja"`) nie dostaje `build_rerun`, `game_restart` ani `/wise-one/transcribe` (403 `station_forbidden`).
+
+`POST /wise-one/transcribe` przyjmuje krótkie nagranie audio (WAV/M4A/OGG/WEBM, do 4 MiB) z telefonu,
+rozpoznaje je lokalnie przez `faster-whisper` (`stt.py`) i zwraca `{"ok": true, "text": "…", "ms": 2300}`
+(nagranie jest kasowane natychmiast po transkrypcji). `GET /wise-one/status` podaje dodatkowo `stt: true|false`
+oraz listy aktywnych `homeActions[]` i `autoActions[]`.
+
+`note` mówi, co odpowiedź zmieniła w trwałej pamięci. `model` bywa inny niż wybrany, gdy tygodniowy limit jest
+bliski (`limit_gate`) albo zadziała zapasowy model (`talk_fallback`) — wtedy dochodzą pola `requestedModel` oraz
+`replacedNote` (np. `"zamiast Opusa"`).
+
+Błąd to `{"ok": false, "error": "<słowo>", "message": "<zdanie po polsku>"}`: 400 `bad_request`, `unknown_model`
+albo `client_side_action`, 401 `bad_token`, 403 `not_home` albo `station_forbidden`, 404 `not_found`, `unknown_action`
+albo `unknown_undo`, 411 i 413 za duże zapytanie albo bez długości, 429 `busy` (jedno pytanie albo transkrypcja naraz),
+502 `action_failed` albo `undo_failed`, 503 `no_answer` / `stt_off` / `stt_error`, 500 `internal`.
 
 ## Vikunja
 
@@ -329,9 +367,10 @@ repo …”), `due_date`, `done`, `done_at`, `priority`, `project_id`, `created`
 albo przed pierwszą udaną odpowiedzią: Wise One pyta tylko o wątki T3 Code, kowadło milczy.
 
 Projekty: `id`, `title`, `is_archived` (bez archiwalnych i bez widoków z `id` poniżej zera); bez nich Wise One nie
-proponuje zadań. Jedyny zapis to nowe zadanie: `{"title": tekst, "description": HTML z akapitów <p>}`, a z odpowiedzi
-czytane jest `id`. Kod 4xx to odmowa; 5xx, przekroczony czas albo odpowiedź bez `id` znaczą „nie wiadomo, czy
-powstało”: dashboard nie ponawia, tylko prosi o sprawdzenie. Zmian, zamykania i usuwania zadań w kodzie nie ma.
+proponuje zadań. Zapis to nowe zadanie (`PUT /api/v1/projects/{id}/tasks`: `{"title": tekst, "description": HTML}`)
+oraz oznaczenie zadania jako zrobione (`POST /api/v1/tasks/{id}`: `{"done": true}`, przy zamykaniu po potwierdzeniu
+lub cofaniu nowo dodanego zadania). Kod 4xx to odmowa; 5xx, przekroczony czas albo odpowiedź bez `id` znaczą
+„nie wiadomo, czy powstało”: dashboard nie ponawia, tylko prosi o sprawdzenie. Usuwania zadań w kodzie nie ma.
 
 ## Home Assistant
 

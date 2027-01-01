@@ -140,6 +140,33 @@ def create_task(base, tok, project_id, title, text='', send=send_json):
     return {'id': t['id'], 'link': f'{base}/tasks/{t["id"]}'}
 
 
+def close_task(base, tok, task_id, done=True, send=send_json):
+    """Marks a Vikunja task done (or reopens it when done=False): {'ok': True, 'id', 'done'} or {'error'}.
+    Never deletes a task."""
+    base = (base or '').rstrip('/')
+    if not base or not tok:
+        return {'error': 'no token' if base else 'no vikunja_url'}
+    try:
+        tid = int(task_id)
+    except (TypeError, ValueError):
+        return {'error': 'nieprawidłowy numer zadania'}
+    if tid <= 0:
+        return {'error': 'nieprawidłowy numer zadania'}
+    try:
+        send(f'{base}/api/v1/tasks/{tid}', headers={'Authorization': f'Bearer {tok}'},
+             timeout=10, method='POST', body={'done': bool(done)}, max_bytes=1 << 20, total=15)
+    except (ConnectionRefusedError, socket.gaierror) as e:
+        return {'error': f'{type(e).__name__}: {e}'[:120]}
+    except (OSError, http.client.HTTPException) as e:
+        msg = str(e)
+        if msg.startswith('HTTP 403'):
+            return {'error': 'token Vikunji nie ma uprawnień do zamykania zadań'}
+        said_no = msg.startswith('HTTP 4')
+        return dict({'error': f'{msg if msg.startswith("HTTP ") else f"{type(e).__name__}: {e}"}'[:120]},
+                    **({} if said_no else {'unsure': True}))
+    return {'ok': True, 'id': tid, 'done': bool(done), 'link': f'{base}/tasks/{tid}'}
+
+
 class VikunjaCollector:
     """Polls Vikunja every `interval` s in a background thread; sample() never blocks."""
 

@@ -104,6 +104,7 @@ def backup_state(tasks, jobs):
 class ProxmoxCollector:
     def __init__(self, host, token_file, fingerprint='', node='auto', background=True, fetch=get_json,
                  scan=scan_guest_inventory, ssh_user='root'):
+        self.host = host
         self.base = f'https://{host}:8006/api2/json'
         self.token_file = token_file
         self.token = read_token(token_file)
@@ -120,23 +121,38 @@ class ProxmoxCollector:
     def get(self, path):
         return self.fetch(self.base + path, {'Authorization': f'PVEAPIToken={self.token}'}, self.pin)['data']
 
+    def _resolve_node(self):
+        """Node name for this host: in a cluster, /nodes order is arbitrary, so prefer /cluster/status local=1
+        (or matching IP) before falling back to /nodes[0]."""
+        if self.node not in (None, '', 'auto'):
+            return self.node
+        try:
+            for item in self.get('/cluster/status') or ():
+                if item.get('type') == 'node' and (item.get('local') == 1 or item.get('ip') == self.host):
+                    if item.get('name'):
+                        self.node = item['name']
+                        return self.node
+        except Exception:  # noqa: BLE001 -- standalone / tests without /cluster/status
+            pass
+        self.node = self.get('/nodes')[0]['node']
+        return self.node
+
     def fetch_main(self):
-        if self.node in (None, '', 'auto'):
-            self.node = self.get('/nodes')[0]['node']
-        out = summarize(self.get(f'/nodes/{self.node}/status'), self.get('/cluster/resources'), self.node)
+        node = self._resolve_node()
+        out = summarize(self.get(f'/nodes/{node}/status'), self.get('/cluster/resources'), node)
         self.cpu_hist.append(out['cpu'])
         return out
 
     def fetch_backups(self):
-        node = self.node if self.node not in (None, '', 'auto') else self.get('/nodes')[0]['node']
+        node = self._resolve_node()
         return backup_state(self.get(f'/nodes/{node}/tasks?typefilter=vzdump&limit=20&source=all'), self.get('/cluster/backup'))
 
     def fetch_disks(self):
-        node = self.node if self.node not in (None, '', 'auto') else self.get('/nodes')[0]['node']
+        node = self._resolve_node()
         return summarize_disks(self.get(f'/nodes/{node}/disks/list'))
 
     def fetch_smart(self):
-        node = self.node if self.node not in (None, '', 'auto') else self.get('/nodes')[0]['node']
+        node = self._resolve_node()
         disks = self.disk_inventory.value or self.fetch_disks()
         return {disk['name']: parse_smart(self.get(f'/nodes/{node}/disks/smart?disk={disk["name"]}'))
                 for disk in disks}
@@ -144,7 +160,7 @@ class ProxmoxCollector:
     def fetch_storage_config(self):
         configs = self.get('/storage')
         resources = self.get('/cluster/resources')
-        node = self.node if self.node not in (None, '', 'auto') else self.get('/nodes')[0]['node']
+        node = self._resolve_node()
         return summarize_nfs(configs, resources, node)
 
     def sample(self):

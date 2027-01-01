@@ -51,12 +51,20 @@ DEFAULTS = {
                  'rhythm': True, 'rhythm_morning': [8, 12], 'rhythm_evening': [20, 23],
                  'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
-                 'talk_daily': 200, 'talk_actions': ['remind', 'task', 'thread', 'light'], 'task_project': 'Inbox', 'moods': {},
+                 'talk_daily': 200,
+                 'talk_actions': ['remind', 'task', 'task_close', 'thread', 'thread_reply', 'light', 'genesis_note',
+                                  'build_rerun', 'game_restart'],
+                 'auto_actions': ['light', 'remind', 'task', 'genesis_note'],
+                 'task_project': 'Inbox',
+                 'forgejo_url': '', 'forgejo_token_file': '',
+                 'genesis': 'genesis', 'stt': True, 'stt_model': 'medium', 'stt_idle_min': 10, 'stt_threads': 8,
+                 'stt_python': '', 'stt_models_dir': '', 'moods': {},
                  'ha_url': '', 'ha_token_file': '~/.config/piwnica-dashboard/home-assistant.token',
                  'voice': False, 'voice_url': '', 'voice_command': [], 'voice_model': 'tts', 'voice_name': '',
                  'voice_volume': 0.8, 'voice_rate': 24000,
                  'voice_asks': True, 'voice_player': [], 'voice_idle_min': 10,
-                 'phone_listen': '', 'phone_token_file': '~/.config/piwnica-dashboard/phone.token', 'phone_model': '',
+                 'phone_listen': '', 'phone_token_file': '~/.config/piwnica-dashboard/phone.token',
+                 'phone_station_token_file': '~/.config/piwnica-dashboard/station.token', 'phone_model': '',
                  'phone_models': [],
                  'link_url': '', 'link_token_file': '~/.config/piwnica-dashboard/luneta.token', 'link_timeout': 4},
 }
@@ -368,11 +376,15 @@ talk_history = 8
 talk_show_min = 3
 talk_daily = 200
 # What she may propose to do when you ask for it: "remind" (a reminder in the bubble at a time you name), "task" (a
-# new Vikunja task), "thread" (a T3 Code thread for an order, in a new worktree of a repo in repos_dir), "light" (one
-# light of the home on or off, needs ha_url below). The bubble says exactly what would happen, and it happens only
-# after you click "Tak"; every step is kept in ~/.local/state/piwnica-dashboard/wise-one-actions.jsonl. [] = she
-# only talks.
-talk_actions = ["remind", "task", "thread", "light"]
+# new Vikunja task), "task_close" (mark a Vikunja task done), "thread" (a T3 Code thread for an order, in a new
+# worktree of a repo in repos_dir), "thread_reply" (send a message to a T3 thread), "light" (one light of the home on
+# or off, needs ha_url below), "genesis_note" (append a note to a Genesis topic), "build_rerun" (rerun a Forgejo CI
+# build), "game_restart" (restart an allowed game server via the phone). Every step is kept in
+# ~/.local/state/piwnica-dashboard/wise-one-actions.jsonl. [] = she only talks.
+talk_actions = ["remind", "task", "task_close", "thread", "thread_reply", "light", "genesis_note", "build_rerun", "game_restart"]
+# Small actions run at once with an "Undo" button (at most 2 per answer; genesis_note cannot be undone and says so).
+# Only ["light", "remind", "task", "genesis_note"] are ever allowed here; [] = every action waits for a tap/click.
+auto_actions = ["light", "remind", "task", "genesis_note"]
 # The Vikunja project for a new task that fits none of the others.
 task_project = "Inbox"
 # The lights of your home: the address of Home Assistant and a file (chmod 600) with a long-lived access token (your
@@ -411,6 +423,8 @@ voice_player = []
 # Plain HTTP, for the home network and a VPN into it: do not forward the port to the internet. "" = off.
 phone_listen = ""
 phone_token_file = "~/.config/piwnica-dashboard/phone.token"
+# Separate token for a dedicated voice station (`piwnica-dashboard phone --stacja`): revocable on its own, no restarts or builds.
+phone_station_token_file = "~/.config/piwnica-dashboard/station.token"
 # The model for the phone ("" = talk_model) and those the app may choose from ([] = Sonnet, Opus, Haiku, Fable).
 phone_model = ""
 phone_models = []

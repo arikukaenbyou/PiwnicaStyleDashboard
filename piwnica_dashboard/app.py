@@ -258,12 +258,17 @@ class WiseOneDriver:
     @classmethod
     def start(cls, cfg, mascot, limits, game=lambda: False, playing=lambda: False, panels=lambda: None,
               watching=lambda: False):
-        sec = cfg.get('wise_one') or {}
+        sec = dict(cfg.get('wise_one') or {})
         if not sec.get('enabled'):
             return None
         if mascot is None:
             print(f'{TITLE}: wise one off, it needs the [mascot] character', flush=True)
             return None
+        bu = cfg.get('builds') or {}
+        if not sec.get('forgejo_url') and bu.get('forgejo_url'):
+            sec['forgejo_url'] = bu['forgejo_url']
+        if not sec.get('forgejo_token_file') and bu.get('token_file'):
+            sec['forgejo_token_file'] = bu['token_file']
         return cls(sec, mascot, limits, game, playing, panels, cfg.get('_path'), watching=watching)
 
     def __init__(self, sec, mascot, limits, game=lambda: False, playing=lambda: False, panels=lambda: None,
@@ -280,7 +285,7 @@ class WiseOneDriver:
         self.ask_in_media = bool(sec.get('in_media', False))
         self.config_path = config_path
         log = lambda s: print(s, flush=True)  # noqa: E731
-        self.wise = wise_one.WiseOne(sec, log=log)
+        self.wise = wise_one.WiseOne(sec, log=log, config_path=config_path)
         self.talk, self.moods, self.reacted, self.linked = None, sec.get('moods') or {}, None, False
         self.voice, self.voice_on, self.said_aloud, self.in_game, self.in_media = None, bool(sec.get('voice')), None, False, False
         self.phone = None
@@ -383,6 +388,8 @@ class WiseOneDriver:
             self.in_game = not self.in_game
             if self.in_game:
                 self.voice.release()
+                if getattr(self, 'phone', None):
+                    self.phone.release()
         watching_now = bool(getattr(self, 'watching', lambda: False)())
         media_quiet = watching_now and not bool(getattr(self, 'ask_in_media', False))
         if self.voice and media_quiet != getattr(self, 'in_media', False):

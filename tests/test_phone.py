@@ -40,7 +40,10 @@ class TestSmall(unittest.TestCase):
         self.assertFalse(any(map(phone.private, ('8.8.8.8', '0.0.0.0', 'x', ''))))
 
     def test_the_name_of_a_model(self):
-        self.assertEqual([phone.label(m) for m in phone.MODELS], ['Sonnet 5.6', 'Opus 5.6', 'Haiku 5.5', 'Fable 5.2'])
+        self.assertEqual([phone.label(m) for m in phone.MODELS], [
+            'Gemini 4 Neon (low)', 'Gemini 4 Neon (medium)', 'Gemini 4 Neon (high)',
+            'Sonnet 5.6', 'Opus 5.6', 'Haiku 5.5', 'Fable 5.2',
+        ])
         self.assertEqual(phone.label('claude-opus-6'), 'Opus 6')
         self.assertEqual(phone.label('gemini-4-neon-low'), 'Gemini 4 Neon (low)')
         self.assertEqual(phone.label('gemini-4-neon'), 'Gemini 4 Neon')
@@ -160,6 +163,12 @@ class TestServer(Served):
         r.read()
         self.assertEqual(r.getheader('Connection'), 'close')
 
+    def test_voice_mode_adds_concise_voice_rules(self):
+        code, _ = self.http('/wise-one/talk', {'said': 'Jak tam dzień?', 'voice': True})
+        self.assertEqual(code, 200)
+        self.assertIn('Tryb rozmowy głosowej', self.calls[-1].system)
+        self.assertEqual(self.http('/wise-one/talk', {'said': 'Hej', 'voice': 'tak'})[0], 400)
+
     def test_requests_that_make_no_sense(self):
         for doc in ({}, {'said': '  '}, {'said': 5}, [], {'said': 'hej', 'context': {}}, {'said': 'hej', 'model': 'gpt'}):
             self.assertEqual(self.http('/wise-one/talk', doc)[0], 400, doc)
@@ -247,22 +256,275 @@ class TestLife(Served):
         self.assertFalse(thread.is_alive())
 
     def test_the_command_shows_the_code_and_keeps_the_token_to_itself(self):
-        cfg, runs = {'wise_one': dict(self.sec, phone_listen='192.0.2.7')}, []
+        cfg, runs = {'wise_one': dict(self.sec, phone_listen='192.0.2.7',
+                                      phone_station_token_file=os.path.join(self.dir, 'keys', 'station.token'))}, []
 
-        def go(new):
+        def go(new, stacja=False):
             out = io.StringIO()
             with contextlib.redirect_stdout(out), mock.patch('shutil.which', return_value='/usr/bin/qrencode'), \
                     mock.patch('subprocess.run', side_effect=lambda cmd, **kw: runs.append((cmd, kw['input'].decode()))):
-                self.assertEqual(cli.cmd_phone(SimpleNamespace(new=new), cfg), 0)
+                self.assertEqual(cli.cmd_phone(SimpleNamespace(new=new, stacja=stacja), cfg), 0)
             return out.getvalue()
         said = go(False)
         self.assertIn(self.token, runs[0][1])
         self.assertNotIn(self.token, said + ' '.join(runs[0][0]))
         self.assertIn('http://192.0.2.7:8791', said)
         go(True)
-        self.assertNotEqual(phone.read_token(self.sec), self.token)
+        main_tok = phone.read_token(self.sec)
+        self.assertNotEqual(main_tok, self.token)
+        # Station token is independent and rotating it does not break the main phone token.
+        st_said = go(False, stacja=True)
+        st_tok = phone.read_station_token(cfg['wise_one'])
+        self.assertTrue(st_tok)
+        self.assertIn('stacja', st_said)
+        self.assertIn('role=stacja', runs[-1][1])
+        go(True, stacja=True)
+        self.assertNotEqual(phone.read_station_token(cfg['wise_one']), st_tok)
+        self.assertEqual(phone.read_token(self.sec), main_tok)
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(cli.cmd_phone(SimpleNamespace(new=False), {'wise_one': {}}), 1)
+            self.assertEqual(cli.cmd_phone(SimpleNamespace(new=False, stacja=False), {'wise_one': {}}), 1)
+
+
+class TestPermissionsAndStation(Tmp):
+    """Auto-actions with undo, cap of 2, confirmation-only actions, thread model override, double-tap, station token."""
+
+    def setUp(self):
+        super().setUp()
+        from piwnica_dashboard import wise_one as wo
+        self.repos = os.path.join(self.dir, 'repos')
+        os.makedirs(os.path.join(self.repos, 'Luneta', '.git'))
+        self.lights_turned = []
+        self.closed_tasks = []
+        self.sent_threads = []
+        self.rerun_builds = []
+        self.launched = []
+        self.notes_added = []
+        self.next_task_id = 100
+
+        class FakeLights:
+            items = [{'id': 'light.biurko', 'name': 'Biurko', 'area': 'Pokój', 'state': 'off'}]
+            error = None
+
+            def look(s):
+                pass
+
+            def look_async(s):
+                pass
+
+            def turn(s, lid, on):
+                self.lights_turned.append((lid, on))
+                s.items[0]['state'] = 'on' if on else 'off'
+                return {'ok': True}
+
+        class FakeGen:
+            def topic_names(s):
+                return ['wise-one']
+
+            def snapshot(s, background=False):
+                return {'sessions': [], 'topics': [{'topic': 'wise-one', 'count': 1, 'at': 'now', 'summary': 'ok'}], 'error': None}
+
+            def add_note(s, topic, text):
+                self.notes_added.append((topic, text))
+                return {'ok': True, 'topic': topic}
+
+        self.sec = {
+            'phone_listen': '127.0.0.1:0',
+            'phone_token_file': os.path.join(self.dir, 'keys', 'phone.token'),
+            'phone_station_token_file': os.path.join(self.dir, 'keys', 'station.token'),
+            'repos_dir': self.repos,
+            'vikunja_url': 'https://v',
+            'claude': 'claude',
+            'talk_model': 'claude-sonnet-5-6',
+            'auto_actions': ['light', 'remind', 'task', 'genesis_note'],
+        }
+        self.env = {'XDG_STATE_HOME': os.path.join(self.dir, 'state'), 'XDG_RUNTIME_DIR': os.path.join(self.dir, 'run')}
+
+        def make_task(a):
+            self.next_task_id += 1
+            return {'id': self.next_task_id, 'link': f'https://v/tasks/{self.next_task_id}'}
+
+        self.wise = wo.WiseOne(
+            self.sec, path=os.path.join(self.dir, 'state', 'wise-one.json'), clock=lambda: NOON, log=lambda s: None,
+            front=lambda: None, lights=FakeLights(), gen=FakeGen(), tasker=make_task,
+            task_closer=lambda tid, done=True: (self.closed_tasks.append((tid, done)), {'ok': True, 'id': tid})[1],
+            thread_sender=lambda tid, msg: (self.sent_threads.append((tid, msg)), {'ok': True})[1],
+            build_rerunner=lambda fn, rid: (self.rerun_builds.append((fn, rid)), {'ok': True})[1],
+            launcher=lambda task, spec, why: (self.launched.append((task, spec['model'])), {'thread': 'th-new'})[1],
+        )
+        self.wise.feed(
+            t3={'items': [], 'threads': [{'id': 'th-42', 'title': 'Fix bug', 'project': 'Luneta', 'status': 'completed'}]},
+            vik={'due': [{'id': 55, 'title': 'Zrób zakupy', 'due': NOON + 3600, 'overdue': False}], 'candidates': [], 'projects': {'Inbox': 1}, 'error': None},
+            panels={'builds': {'items': [{'repo': 'afterlife', 'full_name': 'ariku/afterlife', 'name': 'Afterlife', 'run_id': 99, 'status': 'failure', 'workflow': 'ci.yml', 'ref': 'main'}]}},
+        )
+        self.reply_doc = {'text': 'Jasne.', 'mood': 'happy', 'home_actions': []}
+        self.week_pct = None
+        self.calls = []
+
+        def run(cmd, **kw):
+            self.calls.append(cmd)
+            return Done(json.dumps({'structured_output': self.reply_doc, 'duration_ms': 120}))
+
+        self.talker = talk.Talker(
+            self.sec, facts=lambda now: ['Teraz: piątek.'], week=lambda fam: self.week_pct,
+            run=run, clock=lambda: NOON, env=self.env, log=lambda s: None, tag='phone',
+        )
+        self.phone = phone.Phone(self.sec, self.talker.answer, log=lambda s: None, wise=self.wise, clock=lambda: NOON)
+        self.server = phone.Server(('127.0.0.1', 0), self.phone)
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
+        self.token = phone.new_token(self.sec)
+        self.stacja_token = phone.new_station_token(self.sec)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def http(self, path, doc=None, token=None):
+        data = None if doc is None else json.dumps(doc).encode()
+        req = urllib.request.Request(f'http://127.0.0.1:{self.server.server_port}{path}', data=data, headers={
+            'Authorization': f'Bearer {self.token if token is None else token}'})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.load(e)
+
+    def test_auto_actions_cap_of_two_and_undo_and_no_undo_for_genesis(self):
+        # 3 auto-eligible actions: first 2 run immediately (light + genesis_note), 3rd (remind) waits for tap.
+        self.reply_doc = {
+            'text': 'Włączam światło, dopisuję notatkę i ustawiam przypomnienie.',
+            'mood': 'happy',
+            'home_actions': [
+                {'kind': 'light', 'light': 'light.biurko', 'state': 'on', 'text': 'Biurko'},
+                {'kind': 'genesis_note', 'project': 'wise-one', 'text': 'Test notatki'},
+                {'kind': 'remind', 'text': 'Kawa', 'at': '+1h'},
+            ],
+        }
+        code, got = self.http('/wise-one/talk', {'said': 'zrób trzy rzeczy'})
+        self.assertEqual(code, 200)
+        self.assertEqual(len(got['autoActions']), 2)
+        self.assertEqual(len(got['homeActions']), 1)  # 3rd exceeded AUTO_MAX=2 -> staged
+        light_act, gen_act = got['autoActions']
+        self.assertTrue(light_act['ok'] and light_act['canUndo'])
+        self.assertTrue(gen_act['ok'] and not gen_act['canUndo'])
+        self.assertIn('nie da się cofnąć', gen_act['message'])
+        self.assertEqual(self.lights_turned, [('light.biurko', True)])
+        self.assertEqual(self.notes_added, [('wise-one', 'Test notatki')])
+        # Undo light: turns it back off, and a second undo fails with 404.
+        self.assertEqual(self.http('/wise-one/undo', {'id': light_act['id']})[0], 200)
+        self.assertEqual(self.lights_turned[-1], ('light.biurko', False))
+        self.assertEqual(self.http('/wise-one/undo', {'id': light_act['id']})[0], 404)
+        # Genesis note cannot be undone.
+        self.assertEqual(self.http('/wise-one/undo', {'id': gen_act['id']})[0], 404)
+
+    def test_auto_actions_empty_forces_confirmation_for_everything(self):
+        self.sec['auto_actions'] = []
+        self.reply_doc = {'text': 'Mogę zapalić.', 'mood': 'happy',
+                          'home_actions': [{'kind': 'light', 'light': 'light.biurko', 'state': 'on', 'text': 'Biurko'}]}
+        code, got = self.http('/wise-one/talk', {'said': 'zapal biurko'})
+        self.assertEqual(code, 200)
+        self.assertEqual(got['autoActions'], [])
+        self.assertEqual(len(got['homeActions']), 1)
+        self.assertEqual(self.lights_turned, [])
+
+    def test_confirm_only_actions_double_tap_and_thread_model_override(self):
+        self.reply_doc = {
+            'text': 'Proponuję cztery akcje.',
+            'mood': 'thinking',
+            'home_actions': [
+                {'kind': 'thread', 'repo': 'Luneta', 'text': 'Popraw kod', 'model': 'sonnet'},
+                {'kind': 'thread_reply', 'thread': 'th-42', 'text': 'Kontynuuj'},
+                {'kind': 'task_close', 'task_id': 55, 'text': 'Zrób zakupy'},
+                {'kind': 'build_rerun', 'repo': 'afterlife', 'text': 'Ponów CI'},
+            ],
+        }
+        code, got = self.http('/wise-one/talk', {'said': 'wszystkie akcje'})
+        self.assertEqual(code, 200)
+        self.assertEqual(got['autoActions'], [])
+        by_kind = {a['kind']: a for a in got['homeActions']}
+        self.assertEqual(set(by_kind), {'thread', 'thread_reply', 'task_close', 'build_rerun'})
+        self.assertTrue(by_kind['build_rerun']['requiresBiometric'])
+        self.assertEqual([m['id'] for m in by_kind['thread']['models']], ['sonnet', 'opus', 'neon'])
+        # Unknown thread model rejected with 400 and does NOT consume the action.
+        self.assertEqual(self.http('/wise-one/act', {'id': by_kind['thread']['id'], 'model': 'gpt'})[0], 400)
+        # Override thread model to opus; double tap gets 404 and runs only once.
+        self.assertEqual(self.http('/wise-one/act', {'id': by_kind['thread']['id'], 'model': 'opus'})[0], 200)
+        self.assertEqual(self.http('/wise-one/act', {'id': by_kind['thread']['id'], 'model': 'opus'})[0], 404)
+        self.assertEqual(len(self.launched), 1)
+        self.assertEqual(self.launched[0][1], 'claude-opus-5-6')
+        # Execute thread_reply, task_close, build_rerun.
+        self.assertEqual(self.http('/wise-one/act', {'id': by_kind['thread_reply']['id']})[0], 200)
+        self.assertEqual(self.sent_threads, [('th-42', 'Kontynuuj')])
+        self.assertEqual(self.http('/wise-one/act', {'id': by_kind['task_close']['id']})[0], 200)
+        self.assertEqual(self.closed_tasks, [(55, True)])
+        self.assertEqual(self.http('/wise-one/act', {'id': by_kind['build_rerun']['id']})[0], 200)
+        self.assertEqual(self.rerun_builds, [('ariku/afterlife', 99)])
+
+    def test_unknown_targets_are_refused(self):
+        self.reply_doc = {
+            'text': 'Próbuję.',
+            'mood': 'neutral',
+            'home_actions': [
+                {'kind': 'thread_reply', 'thread': 'th-unknown', 'text': 'Hej'},
+                {'kind': 'task_close', 'task_id': 9999, 'text': 'Nieznane'},
+                {'kind': 'build_rerun', 'repo': 'nieznane', 'text': 'CI'},
+                {'kind': 'game_restart', 'server': 'enshrouded', 'text': 'Enshrouded'},
+            ],
+        }
+        code, got = self.http('/wise-one/talk', {
+            'said': 'zrób coś dziwnego',
+            'gameServers': [{'key': 'minecraft', 'label': 'Minecraft', 'canRestart': True},
+                            {'key': 'enshrouded', 'label': 'Enshrouded', 'canRestart': False}],
+        })
+        self.assertEqual(code, 200)
+        self.assertEqual(got['homeActions'], [])
+        self.assertEqual(got['autoActions'], [])
+
+    def test_station_token_blocks_restarts_builds_and_transcribe(self):
+        code, st = self.http('/wise-one/status', token=self.stacja_token)
+        self.assertEqual(code, 200)
+        self.assertEqual(st['role'], 'stacja')
+        self.assertFalse(st['stt'])
+        self.assertNotIn('build_rerun', st['homeActions'])
+        self.assertNotIn('game_restart', st['homeActions'])
+        # Stage a build_rerun and game_restart from the main phone, then try to trigger them with station token -> 403!
+        self.reply_doc = {
+            'text': 'Proponuję.',
+            'mood': 'neutral',
+            'home_actions': [
+                {'kind': 'build_rerun', 'repo': 'afterlife', 'text': 'Afterlife'},
+                {'kind': 'game_restart', 'server': 'minecraft', 'text': 'Minecraft'},
+            ],
+        }
+        _, got = self.http('/wise-one/talk', {
+            'said': 'restart i build',
+            'gameServers': [{'key': 'minecraft', 'label': 'Minecraft', 'canRestart': True}],
+        })
+        by_kind = {a['kind']: a for a in got['homeActions']}
+        self.assertTrue(by_kind['game_restart']['clientSide'])
+        self.assertTrue(by_kind['game_restart']['requiresBiometric'])
+        self.assertEqual(self.http('/wise-one/act', {'id': by_kind['build_rerun']['id']}, token=self.stacja_token)[0], 403)
+        self.assertEqual(self.http('/wise-one/act', {'id': by_kind['game_restart']['id']}, token=self.stacja_token)[0], 403)
+        self.assertEqual(self.rerun_builds, [])
+        # Main phone can still report game_restart clientResult and log it.
+        code, res = self.http('/wise-one/act', {'id': by_kind['game_restart']['id'], 'clientResult': {'ok': True, 'message': 'Restart ruszył.'}})
+        self.assertEqual((code, res['ok']), (200, True))
+        # Transcribe refused for station.
+        req = urllib.request.Request(f'http://127.0.0.1:{self.server.server_port}/wise-one/transcribe',
+                                     data=b'0' * 128, headers={'Authorization': f'Bearer {self.stacja_token}'})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(e.exception.code, 403)
+        e.exception.close()
+
+    def test_fallback_reports_replaced_note(self):
+        self.week_pct = 95.0
+        code, got = self.http('/wise-one/talk', {'said': 'hej', 'model': 'claude-opus-5-6'})
+        self.assertEqual(code, 200)
+        self.assertEqual(got['model'], 'claude-haiku-5-5')
+        self.assertEqual(got['requestedModel'], 'claude-opus-5-6')
+        self.assertEqual(got['replacedNote'], 'zamiast Opusa')
 
 
 if __name__ == '__main__':
