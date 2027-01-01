@@ -307,8 +307,9 @@ t3 = "t3"
 # What counts as waiting: "question" (a question or an approval), "plan" (a plan to accept),
 # "failed", "finished" (a finished run you have not opened yet).
 t3_ask = ["question", "plan", "failed", "finished"]
-# Vikunja: "" = off. token_file holds an API token (chmod 600). It is read; the only thing ever written there is
-# a new task you asked her for and clicked "Tak" on (talk_actions below, needs a token that may create tasks).
+# Vikunja: "" = off. token_file holds an API token (chmod 600). It is read, and written only for
+# talk_actions below: a new task (needs a token that may create tasks) and a task marked done, or a new one taken
+# back (needs one that may edit them). Nothing is ever deleted there.
 vikunja_url = ""
 token_file = "~/.config/piwnica-dashboard/vikunja.token"
 # Due dates up to this many days ahead; ones overdue for longer than overdue_max_days are left alone.
@@ -390,6 +391,8 @@ auto_actions = ["light", "remind", "task", "genesis_note", "find_phone"]
 # Your own command that makes your lost phone ring, e.g. ["~/.local/bin/find-my-phone"]: it returns at once with 0 when
 # the phone rings, stops it with --stop, and the last line it prints is shown to you. [] = she cannot do it.
 find_phone_command = []
+# The Genesis CLI: she is told who works on what and can add a note to a topic. Not installed, or "" = without it.
+genesis = "genesis"
 # The Vikunja project for a new task that fits none of the others.
 task_project = "Inbox"
 # The lights of your home: the address of Home Assistant and a file (chmod 600) with a long-lived access token (your
@@ -430,9 +433,19 @@ phone_listen = ""
 phone_token_file = "~/.config/piwnica-dashboard/phone.token"
 # Separate token for a dedicated voice station (`piwnica-dashboard phone --stacja`): revocable on its own, no restarts or builds.
 phone_station_token_file = "~/.config/piwnica-dashboard/station.token"
-# The model for the phone ("" = talk_model) and those the app may choose from ([] = Sonnet, Opus, Haiku, Fable).
+# The model for the phone ("" = talk_model) and those the app may choose from ([] = Sonnet, Opus, Haiku, Fable,
+# and Gemini Neon when agy is installed).
 phone_model = ""
 phone_models = []
+# Speech recognition on this computer for the phone's recordings, for when the phone has none of its own: a Python
+# with faster-whisper (stt_python) and the directory with its models (stt_models_dir). Either one empty = off. Its
+# process ends after stt_idle_min minutes without a recording and when a game starts.
+stt = true
+stt_python = ""
+stt_models_dir = ""
+stt_model = "medium"
+stt_idle_min = 10
+stt_threads = 8
 # One memory for the desktop and for where else she talks to you: the address of a server that keeps it
 # (the one in [afterlife] base_url; the route and the fields are in docs/CONTRACT.md) and the file with your device
 # token for it. Before an answer she asks it for what it knows about the two of you (lessons, summaries, the last

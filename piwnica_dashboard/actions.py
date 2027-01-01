@@ -1,8 +1,10 @@
 """What Wise One may do when the owner asks her to: a reminder at a time, a task for Vikunja, a T3 Code
 thread for an order, a light of the home on or off. An answer of the model behind her (talk.py) only carries
 a proposal; check() makes it one this dashboard can do or says why not, details() says under her answer
-exactly what a click would do, and wise_one.py does it after the owner clicked "Tak" -- never before, and
-never on words alone: the model may have read a web page, so nothing in a proposal is trusted.
+exactly what a click would do, and wise_one.py does it after the owner clicked "Tak". Small things that can be
+taken back (AUTO_ALLOWED, as far as [wise_one] auto_actions names them; a Genesis note cannot) are done at once.
+The model may have read a web page, so nothing in a proposal is trusted: names and ids must be known here, and
+after a look at the web a note other agents will read (ASK_AFTER_WEB) waits for the click too.
 
 Pure logic, no GTK. Every proposal, what the owner said to it and what came of it is a line in
 $XDG_STATE_HOME/piwnica-dashboard/wise-one-actions.jsonl (0600): {"at", "id", "what", "kind", "text", …}.
@@ -18,6 +20,7 @@ from .when import fmt_when, read_time
 KINDS = ('remind', 'task', 'task_close', 'thread', 'thread_reply', 'light', 'genesis_note', 'find_phone', 'build_rerun',
          'game_restart')
 AUTO_ALLOWED = frozenset(('light', 'remind', 'task', 'genesis_note', 'find_phone'))
+ASK_AFTER_WEB = frozenset(('genesis_note',))  # cannot be taken back, and other agents read it
 AUTO_MAX = 2
 BIOMETRIC_KINDS = frozenset(('build_rerun', 'game_restart'))
 STATION_FORBIDDEN = frozenset(('build_rerun', 'game_restart'))
@@ -56,7 +59,7 @@ FIELDS = {
     'task': '  - kind "task" to nowe zadanie w Vikunji. text: tytuł; more: opis, gdy jest co dopisać; project: nazwa '
             'jednego z projektów z danych, gdy któryś pasuje.\n',
     'task_close': '  - kind "task_close" to zamknięcie (oznaczenie jako zrobione) otwartego zadania z listy Vikunji w danych. '
-                  'task_id: dokładny numer zadania z danych; text: tytuł zadania. Zawsze czeka na potwierdzenie.\n',
+                  'task_id: numer zadania z danych albo podany przez właściciela; text: tytuł zadania. Zawsze czeka na potwierdzenie.\n',
     'thread': '  - kind "thread" to wątek agenta kodującego w T3 Code. text: krótki tytuł; more: pełne polecenie dla agenta, '
               'zrozumiałe bez tej rozmowy; repo: nazwa jednego z repozytoriów z danych; model: "sonnet", "opus" przy '
               'trudnej pracy albo "neon" (Gemini 4 Neon), gdy właściciel o niego prosi; at: tylko gdy ma ruszyć później, '
@@ -211,6 +214,8 @@ def _check_build_rerun(raw, builds):
         said = clean(raw.get('repo') or raw.get('text'), 60)
         return None, f'nie znam builda dla repo „{said}”' if said else 'nie wiem, który build ponowić'
     b = builds[name]
+    if b.get('status') in ('running', 'waiting'):
+        return None, f'build „{name}” jeszcze trwa, ponowić można dopiero skończony'
     rid = b.get('run_id')
     if not isinstance(rid, int) or rid <= 0 or not b.get('full_name'):
         return None, f'repo „{name}” nie ma teraz numeru uruchomienia do ponowienia'
@@ -334,12 +339,12 @@ class Journal:
         return [(d, what) for d, what in seen.values() if now - d['at'] < hours * 3600][-n:]
 
     def cut_short(self):
-        """Tasks the owner said yes to and nothing is known of since: the dashboard stopped meanwhile. (A
+        """Tasks the owner said yes to, or she was adding on her own, and nothing is known of since: the dashboard stopped meanwhile. (A
         reminder is kept at once, a thread's start is asked about by its own state.)"""
         done = {}
         for d in self.tail():
             done.setdefault(d['id'], {'text': d.get('text'), 'kind': d.get('kind')})['what'] = d['what']
-        return [(aid, d['text']) for aid, d in done.items() if d['kind'] == 'task' and d['what'] == 'yes']
+        return [(aid, d['text']) for aid, d in done.items() if d['kind'] == 'task' and d['what'] in ('yes', 'auto')]
 
 
 def lines(journal, now):

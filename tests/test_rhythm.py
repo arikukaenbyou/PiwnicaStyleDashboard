@@ -20,12 +20,12 @@ class TestRhythmModule(unittest.TestCase):
     def test_in_window_and_due_part_boundaries(self):
         sec = {'rhythm': True, 'rhythm_morning': [8, 12], 'rhythm_evening': [20, 23]}
         self.assertIsNone(rhythm.due_part(at(2027, 1, 15, 7, 59), sec, {}))
-        self.assertEqual(rhythm.due_part(at(2027, 1, 15, 8, 0), sec, {}), 'morning')
+        self.assertEqual(rhythm.due_part(at(2027, 1, 15, 8, 0), sec, {}), ('morning', '2027-01-15'))
         self.assertIsNone(rhythm.due_part(at(2027, 1, 15, 12, 0), sec, {}))
-        self.assertEqual(rhythm.due_part(at(2027, 1, 15, 20, 15), sec, {}), 'evening')
+        self.assertEqual(rhythm.due_part(at(2027, 1, 15, 20, 15), sec, {}), ('evening', '2027-01-15'))
         self.assertIsNone(rhythm.due_part(at(2027, 1, 15, 23, 0), sec, {}))
         self.assertIsNone(rhythm.due_part(at(2027, 1, 15, 9, 0), sec, {'morning': '2027-01-15'}))
-        self.assertEqual(rhythm.due_part(at(2027, 1, 16, 9, 0), sec, {'morning': '2027-01-15'}), 'morning')
+        self.assertEqual(rhythm.due_part(at(2027, 1, 16, 9, 0), sec, {'morning': '2027-01-15'}), ('morning', '2027-01-16'))
         self.assertIsNone(rhythm.due_part(at(2027, 1, 15, 9, 0), {'rhythm': False}, {}))
         self.assertIsNone(rhythm.due_part(at(2027, 1, 15, 9, 0), {}, {}))
         self.assertTrue(config.DEFAULTS['wise_one']['rhythm'])
@@ -61,6 +61,28 @@ class TestRhythmModule(unittest.TestCase):
         self.assertNotIn('#42', doc['say'])
         self.assertNotIn('Długi tytuł wątku', doc['say'])
         self.assertIn('afterlife, Piwnica', doc['say'])
+
+    def test_an_evening_that_goes_past_midnight_is_one_evening(self):
+        sec = {'rhythm': True, 'rhythm_evening': [21, 2]}
+        done = {'morning': '2027-01-16', 'evening': '2027-01-15'}
+        self.assertEqual(rhythm.due_part(at(2027, 1, 16, 0, 5), sec, {}), ('evening', '2027-01-15'))
+        self.assertIsNone(rhythm.due_part(at(2027, 1, 16, 0, 5), sec, done))
+        self.assertEqual(rhythm.due_part(at(2027, 1, 16, 21, 30), sec, done), ('evening', '2027-01-16'))
+
+    def test_a_source_that_is_down_is_not_all_clear(self):
+        for part, clear in (('morning', 'czysto'), ('evening', 'domknięte')):
+            doc = rhythm.build(part, at(2027, 1, 15, 9, 0), t3={'items': []}, vik={'due': [], 'error': 'HTTP 502'})
+            self.assertNotIn(clear, doc['text'] + doc['say'])
+            self.assertIn('Vikunja: brak danych', doc['text'])
+
+    def test_the_verb_goes_with_the_number_of_threads(self):
+        for n, day, evening in ((1, 'działa 1 wątek', 'pracuje jeszcze 1 wątek'), (2, 'działają 2 wątki', 'pracują jeszcze 2 wątki'),
+                                (5, 'działa 5 wątków', 'pracuje jeszcze 5 wątków'), (22, 'działają 22 wątki', 'pracują jeszcze 22 wątki')):
+            t3 = {'items': [], 'working': n}
+            self.assertIn(day, rhythm.build('morning', at(2027, 1, 15, 9, 0), t3=t3)['text'])
+            doc = rhythm.build('evening', at(2027, 1, 15, 21, 0), t3=t3)
+            self.assertIn(day, doc['text'])
+            self.assertIn(evening, doc['say'])
 
     def test_morning_empty_day(self):
         doc = rhythm.build('morning', at(2027, 1, 15, 9, 0), t3={'working': 0, 'items': []}, vik={'due': []})
@@ -98,6 +120,31 @@ class TestWiseOneRhythmAndVoiceCalibration(unittest.TestCase):
         return wise_one.WiseOne(base, path=self.path, clock=lambda: now_box[0], log=lambda s: None,
                                 spawn=lambda fn: fn(), front=lambda: 'Firefox',
                                 talker=lambda text, now: {'text': 'Jasne.', 'mood': 'happy'})
+
+    def test_no_plan_before_the_sources_had_their_first_look(self):
+        now = [at(2027, 1, 15, 8, 30)]
+        w = self._make(now)
+        wait = {'items': [], 'error': 'connecting…'}
+        w.feed(t3=wait, vik=dict(wait, due=[]))
+        self.assertIsNone(w.step())
+        self.assertEqual(w.st['rhythm'], {})
+        w.feed(t3={'items': [], 'working': 0}, vik={'due': [{'id': 3, 'title': 'Faktura', 'due': now[0] - 9, 'overdue': True}]})
+        self.assertIn('Faktura', w.step()['text'])
+
+    def test_a_plan_nobody_saw_comes_back(self):
+        now = [at(2027, 1, 15, 8, 0)]
+        w = self._make(now)
+        feed = {'t3': {'items': [], 'working': 0}, 'vik': {'due': []}}
+        w.feed(**feed)
+        self.assertEqual(w.step()['kind'], 'daily')
+        now[0] += 11 * 60
+        self.assertIsNone(w.step())  # timed out
+        now[0] += 65 * 60
+        q = w.step()
+        self.assertEqual(q['kind'], 'daily')
+        w.answer(q['id'], 'ok')
+        now[0] += 3 * 3600 // 2
+        self.assertIsNone(w.step())
 
     def test_rhythm_once_morning_and_evening_survives_restart(self):
         now = [at(2027, 1, 15, 9, 0)]

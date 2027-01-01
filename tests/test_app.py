@@ -138,6 +138,13 @@ class TestWiseOneDriver(unittest.TestCase):
         d.voice.error = 'no pw-play or paplay'
         self.assertEqual(d.status()['error'], 'voice: no pw-play or paplay')
 
+    def test_a_game_gets_the_memory_of_the_speech_recognition_back_without_her_voice_too(self):
+        d, freed, game = self.d, [], [True]
+        d.voice, d.phone, d.playing = None, SimpleNamespace(release=lambda: freed.append(1)), lambda: game[0]
+        d.tick()
+        d.tick()
+        self.assertEqual((freed, self.wise.game), ([1], True))
+
     def test_a_question_is_read_once_and_only_to_somebody(self):
         d, said, idle = self.d, [], [600]
         d.voice = SimpleNamespace(say=said.append, allowed=lambda: d.allowed, hush=lambda: None)

@@ -15,9 +15,11 @@ She also answers: what the owner writes to her (`piwnica-dashboard talk`) comes 
 in the bubble while talk.py asks `claude -p` in a thread, and is replaced by her answer. That is the
 owner's own doing, so it shows at once: in the quiet hours, during a game, in front of a question.
 
-Asked to do something, she proposes it under her answer (actions.py): a reminder, a task for Vikunja, a
-thread for an order, a light of the home on or off (collect/home.py). "Tak" is the only way it gets done;
-"Nie", three minutes of silence or the next sentence let it go. A thread for an order is a start like the
+Asked to do something, she does or proposes it under her answer (actions.py). The small things named in
+[wise_one] auto_actions (a light, a reminder, a new task, a Genesis note, ringing the lost phone) are done at
+once, with "Cofnij" where there is a way back; an empty list makes all of them wait. The rest (a thread, a
+reply to one, closing a task, a build again) waits for "Tak"; "Nie", three minutes of silence or the next
+sentence let it go. A thread for an order is a start like the
 others (_schedule, _start_due, launch), and a reminder shows at its time whatever goes on -- the quiet
 hours, a game -- and stays until it is clicked.
 
@@ -51,6 +53,8 @@ T3_SAY = {  # short spoken form: only the project and what kind of question, wit
     'finished': 'Projekt {project}: wątek skończył pracę.',
 }
 MAX_REMINDERS = 100
+UNDO = {'find_phone': 'Ucisz'}
+DOING = {'light': 'Przełączam światło…', 'task': 'Dodaję do Vikunji…', 'genesis_note': 'Zapisuję w Genesis…', 'find_phone': 'Dzwonię…'}
 NO_TRACE = ' Tego wyniku nie udało się zapisać w dzienniku.'
 DEFAULT_MODELS = {
     'sonnet': {'provider': 'claudeAgent', 'model': 'claude-sonnet-5-6', 'effort': 'medium', 'label': 'Sonnet 5.6'},
@@ -199,7 +203,8 @@ def launch(task, spec, reason, t3='t3', run=subprocess.run):
         p = run(cmd, input=brief(task, spec.get('label') or spec['model'], reason), capture_output=True, text=True,
                 timeout=120)
     except (OSError, subprocess.SubprocessError) as e:
-        return {'error': f'{type(e).__name__}: {e}'[:160]}
+        return dict({'error': f'{type(e).__name__}: {e}'[:160]},
+                    **({'unsure': True} if isinstance(e, subprocess.TimeoutExpired) else {}))
     tid = thread_id(p.stdout) if p.returncode == 0 else None
     if not tid:
         return {'error': f't3 exit {p.returncode}: {(p.stderr or p.stdout or "").strip()[-140:]}'}
@@ -211,10 +216,12 @@ def send_thread(tid, message, t3='t3', run=subprocess.run):
     exe = triage_mod.program(t3)
     if not exe:
         return {'error': 't3 not found'}
-    if not isinstance(tid, str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,120}', tid):
+    if not isinstance(tid, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:%-]{0,119}', tid):
         return {'error': 'nieprawidłowe id wątku T3'}
     try:
         p = run([exe, 'thread', 'send', tid, '-', '--json'], input=str(message or ''), capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return {'error': 'brak odpowiedzi w 30 s', 'unsure': True}
     except (OSError, subprocess.SubprocessError) as e:
         return {'error': f'{type(e).__name__}: {e}'[:160]}
     if p.returncode != 0:
@@ -421,18 +428,20 @@ class WiseOne:
         return q
 
     def _rhythm_question(self, now):
-        """Morning plan and evening wrap-up, at most once each a day (survives a restart)."""
-        part = rhythm.due_part(now, self.sec, self.st['rhythm'])
-        if part is None or not (self.t3 or self.vik or self.panels):
+        """Morning plan and evening wrap-up, once each a day: until the owner clicks it, it comes back like any
+        question (also after a restart). Not before the sources had their first look: that would be a plan of
+        nothing."""
+        due = rhythm.due_part(now, self.sec, self.st['rhythm'])
+        if due is None or not (self.t3 or self.vik or self.panels):
             return None
-        day = time.strftime('%Y-%m-%d', time.localtime(now))
-        self.st['rhythm'][part] = day
-        self.save()
+        part, day = due
+        if any((src or {}).get('error') == 'connecting…' for src in (self.t3, self.vik)) or self.quiet(f'daily:{part}:{day}', day, now):
+            return None
         doc = rhythm.build(part, now, t3=self.t3, vik=self.vik, panels=self.panels,
                            reminders=self.st['reminders'], launched=self.st['launched'])
         choices = ([('reply', 'Porozmawiaj')] if self.talker is not None else []) + [('ok', 'OK')]
         return self._q(f'daily:{part}:{day}', day, 'daily', doc['head'], doc['text'], choices,
-                       say=doc['say'], mood=doc['mood'])
+                       say=doc['say'], mood=doc['mood'], part=part)
 
     def _t3_question(self, now):
         kinds = self.sec.get('t3_ask') or list(T3_TEXT)
@@ -706,16 +715,12 @@ class WiseOne:
         return (self.vik or {}).get('projects') or {}
 
     def _tasks(self):
-        out = {}
+        """{id: title} of the open tasks, the ones with a date or for an agent first."""
         vik = self.vik or {}
+        out = {row['id']: str(row.get('title') or '?') for row in [*(vik.get('due') or ()), *(vik.get('candidates') or ())]
+               if isinstance(row, dict) and isinstance(row.get('id'), int)}
         for tid, title in (vik.get('open') or {}).items():
-            try:
-                out[int(tid)] = str(title)
-            except (TypeError, ValueError):
-                pass
-        for row in list(vik.get('due') or ()) + list(vik.get('candidates') or ()):
-            if isinstance(row, dict) and isinstance(row.get('id'), int):
-                out.setdefault(row['id'], str(row.get('title') or '?'))
+            out.setdefault(tid, str(title))
         return out
 
     def _threads(self):
@@ -739,16 +744,17 @@ class WiseOne:
     def _topics(self):
         return self.genesis.topic_names() if self.genesis else []
 
-    def auto_kinds(self):
+    def auto_kinds(self, web=False):
         """Small actions allowed to run immediately with Undo (hard-capped to actions.AUTO_ALLOWED).
-        Empty list = every action waits for confirmation."""
+        Empty list = every action waits for confirmation. `web`: the answer was written after reading the web,
+        where anybody may have put "add a note": one that cannot be taken back waits then."""
         raw = self.sec.get('auto_actions')
         if self.config_path:
             raw = config_mod.read_value(self.config_path, 'wise_one', 'auto_actions', raw)
         if not raw:
             return []
         on = set(self.can())
-        return [k for k in raw if k in actions.AUTO_ALLOWED and k in on]
+        return [k for k in raw if k in actions.AUTO_ALLOWED and k in on and not (web and k in actions.ASK_AFTER_WEB)]
 
     def can(self, game_servers=None):
         """The kinds of action she may propose right now."""
@@ -770,7 +776,9 @@ class WiseOne:
             tasks = self._tasks()
             if tasks:
                 out.append('Otwarte zadania w Vikunji (do zamknięcia po numerze): '
-                           + ', '.join(f'#{tid} „{actions.clean(title, 60)}”' for tid, title in list(tasks.items())[:20]) + '.')
+                           + ', '.join(f'#{tid} „{actions.clean(title, 60)}”' for tid, title in list(tasks.items())[:20]) + '.'
+                           + (f' Otwartych jest więcej ({len(tasks)}): zamkniesz też inne, gdy właściciel poda numer.'
+                              if len(tasks) > 20 else ''))
         if 'thread' in on:
             out.append('Repozytoria na tym komputerze: ' + ', '.join(list(self._repos())[:60]) + '.')
         if 'thread_reply' in on:
@@ -821,21 +829,11 @@ class WiseOne:
             if why:
                 self._trace('refused', aid, now, kind=str(r['action'].get('kind'))[:20], why=why,
                             text=actions.clean(r['action'].get('text'), actions.TEXT_MAX))
-        if a and a['kind'] == 'find_phone' and a['kind'] in self.auto_kinds():
-            self._ring(said, r['text'], a, aid, now, auto=True, mood=r.get('mood'), note=note)
-            return
-        if a and a['kind'] in self.auto_kinds():
-            res = self.execute_confirmed(a, aid, now=now, auto=True)
-            status_line = res['message']
-            full_note = '\n'.join(x for x in (note, status_line) if x)
-            choices = ([('undo', 'Cofnij')] if res.get('ok') and res.get('can_undo') and res.get('undo') else [])
-            if res.get('link'):
-                choices.append(('open', 'Otwórz'))
-            choices += [('reply', 'Odpowiedz'), ('ok', 'OK')]
-            self._talk_q(said, r['text'], choices, now, mood=r.get('mood') if res.get('ok') else 'worried',
-                         aloud=self.talk_seq, note=full_note, aid=aid,
-                         **({'undo': res['undo']} if res.get('ok') and res.get('undo') else {}),
-                         **({'link': res['link']} if res.get('link') else {}))
+        if a and a['kind'] in self.auto_kinds(web=bool(r.get('web'))):
+            if a['kind'] in DOING:
+                self._run(said, r['text'], a, aid, now, auto=True, mood=r.get('mood'), note=note)
+            else:  # a reminder: it is only written down here
+                self._ran(said, r['text'], aid, self.execute_confirmed(a, aid, now=now, auto=True), now, r.get('mood'), note)
             return
         if a and not self._trace('proposed', aid, now, kind=a['kind'], text=a['text'],
                                  **{k: a[k] for k in ('more', 'project', 'repo', 'model', 'light', 'state', 'thread', 'task_id') if a.get(k)},
@@ -849,15 +847,19 @@ class WiseOne:
             self._talk_q(said, r['text'], [('reply', 'Odpowiedz'), ('ok', 'OK')], now, mood=r.get('mood'), aloud=self.talk_seq,
                          **({'note': note} if note else {}))
 
+    def limit_warning(self, model):
+        """What the owner should know before a thread starts on `model`; '' while its week has room."""
+        pct = limit_pct(self.limits, model)
+        return (f'Uwaga: limit tygodnia jest zużyty w {pct:.0f}%.'
+                if pct is not None and pct >= float(self.sec.get('limit_gate', 90)) else '')
+
     def _offer(self, said, text, a, aid, now, mood=None, note=None):
         """Her answer with the proposal under it, in the dashboard's own words, and the buttons that decide."""
         choices, label, warn = [('yes', 'Tak'), ('no', 'Nie')], '', ''
         if a['kind'] == 'thread':
             other = 'sonnet' if a['model'] == 'opus' else 'opus'
             choices.append((f'model:{other}', f'{self.models[other]["label"]} zamiast'))
-            label, pct = self.models[a['model']]['label'], limit_pct(self.limits, a['model'])
-            if pct is not None and pct >= float(self.sec.get('limit_gate', 90)):
-                warn = f'Uwaga: limit tygodnia jest zużyty w {pct:.0f}%.'
+            label, warn = self.models[a['model']]['label'], self.limit_warning(a['model'])
         self._talk_q(said, text, choices + [('reply', 'Odpowiedz')], now, action=a, aid=aid, said=said, aloud=self.talk_seq,
                      plan=actions.details(a, now, label, warn), **{k: v for k, v in (('mood', mood), ('note', note)) if v})
 
@@ -874,7 +876,7 @@ class WiseOne:
                 if a['kind'] in handlers:
                     handlers[a['kind']](a, aid, now)
                 elif a['kind'] == 'find_phone':
-                    self._ring(q['said'], q['text'], a, aid, now, already_traced=True, note=q.get('note'))
+                    self._run(q['said'], q['text'], a, aid, now, already_traced=True, note=q.get('note'))
                 else:
                     self._do_sync_in_thread(a, aid, now)
             else:
@@ -896,22 +898,55 @@ class WiseOne:
 
         self.spawn(work)
 
-    def _ring(self, said, text, a, aid, now, auto=False, already_traced=False, mood=None, note=None):
-        """The lost phone: asked without the lock, for a phone that is off is waited for; "Cofnij" stops it."""
-        lines = [note] if note else []
-        self._talk_q(said, text, [], now, mood=mood, aloud=self.talk_seq, wait=True, doing=aid, note='\n'.join(lines + ['Dzwonię…']))
+    def _run(self, said, text, a, aid, now, auto=False, already_traced=False, mood=None, note=None):
+        """Something that takes a while, done under her answer: without the lock, for the house, Vikunja or a phone
+        that is off are waited for, and the main loop takes the lock every tick."""
+        self._talk_q(said, text, [], now, mood=mood, aloud=self.talk_seq, wait=True, doing=aid,
+                     note='\n'.join(x for x in (note, DOING[a['kind']]) if x))
 
         def work():
             res = self.execute_confirmed(a, aid, now=self.clock(), auto=auto, already_traced=already_traced)
             with self.lock:
                 self.reload_if_changed()
                 if self.current is not None and self.current.get('doing') == aid:
-                    undo = res.get('undo') if res['ok'] else None
-                    self._talk_q(said, text, ([('undo', 'Ucisz')] if undo else []) + [('reply', 'Odpowiedz'), ('ok', 'OK')],
-                                 self.clock(), mood=mood if res['ok'] else 'worried', aid=aid,
-                                 note='\n'.join(lines + [res['message']]), **({'undo': undo} if undo else {}))
+                    self._ran(said, text, aid, res, self.clock(), mood, note)
                 else:
-                    self._finish(aid, a['kind'], res['ok'], res['message'], already_traced=True)
+                    self._finish(aid, a['kind'], res['ok'], res['message'], res.get('link'), already_traced=True)
+            if self.on_change:
+                self.on_change()
+
+        self.spawn(work)
+
+    def _ran(self, said, text, aid, res, now, mood=None, note=None):
+        """Her answer with what came of the action under it, and the way back when there is one."""
+        undo = res.get('undo') if res['ok'] and res.get('can_undo') else None
+        choices = [('undo', UNDO.get(undo['kind'], 'Cofnij'))] if undo else []
+        if res.get('link'):
+            choices.append(('open', 'Otwórz'))
+        self._talk_q(said, text, choices + [('reply', 'Odpowiedz'), ('ok', 'OK')], now, mood=mood if res['ok'] else 'worried',
+                     aloud=self.talk_seq, aid=aid, note='\n'.join(x for x in (note, res['message']) if x),
+                     **({'undo': undo} if undo else {}), **({'link': res['link']} if res.get('link') else {}))
+
+    def _undo(self, q, now):
+        """"Cofnij": like the action itself not under the lock. One that failed can be tried again."""
+        undo, aid = q['undo'], q.get('aid') or '?'
+        if undo['kind'] == 'remind':  # only written down here: nothing to wait for
+            res = self.undo_action(undo, aid, now=now)
+            self._told('remind', res['message'], now, ok=res['ok'])
+            return
+        doing = f'undo:{aid}'
+        self._wait_for(doing, undo['kind'], 'Cofam…', now)
+
+        def work():
+            res = self.undo_action(undo, aid, now=self.clock())
+            with self.lock:
+                self.reload_if_changed()
+                here = self.current is not None and self.current.get('doing') == doing
+                if res['ok'] or not here:
+                    self._finish(doing, undo['kind'], res['ok'], res['message'], already_traced=True)
+                else:
+                    self._talk_q('', res['message'], [('undo', 'Jeszcze raz'), ('ok', 'OK')], self.clock(),
+                                 head=actions.NAMES[undo['kind']], mood='worried', undo=undo, aid=aid)
             if self.on_change:
                 self.on_change()
 
@@ -1020,7 +1055,8 @@ class WiseOne:
 
     def execute_confirmed(self, a, aid, now=None, where=None, auto=False, already_traced=False):
         """Runs a pre-validated proposal synchronously with full journal trace.
-        Returns {'ok': bool, 'message': str, 'can_undo': bool, 'undo': dict|None}."""
+        Returns {'ok': bool, 'message': str, 'can_undo': bool, 'undo': dict|None}, and 'unsure' on a failure after
+        which it may have happened all the same. Waits for the network: not under the lock."""
         now = self.clock() if now is None else now
         kind = a['kind']
         extra = {'where': where} if where else {}
@@ -1060,7 +1096,9 @@ class WiseOne:
                 return {'ok': True, 'message': f'{"Zapalone" if on else "Zgaszone"}: {a["text"]}.',
                         'can_undo': True, 'undo': {'kind': 'light', 'light': a['light'], 'text': a['text'], 'state': prev}}
             self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
-            return {'ok': False, 'message': f'Nie udało się przełączyć „{a["text"]}”: {r.get("error")}.', 'can_undo': False}
+            return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('sent')),
+                    'message': f'Nie udało się przełączyć „{a["text"]}”: {r.get("error")}.'
+                               + (' Polecenie mogło jednak dojść.' if r.get('sent') else '')}
         if kind == 'task':
             try:
                 r = self.tasker(a)
@@ -1072,7 +1110,9 @@ class WiseOne:
                         'link': r.get('link'), 'can_undo': True,
                         'undo': {'kind': 'task', 'task_id': r['id'], 'text': a['text']}}
             self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
-            return {'ok': False, 'message': f'Nie udało się dodać do Vikunji: {r.get("error")}.', 'can_undo': False}
+            return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
+                    'message': f'Nie udało się dodać do Vikunji: {r.get("error")}.'
+                               + (' Zadanie mogło jednak powstać: sprawdź, zanim dodasz je drugi raz.' if r.get('unsure') else '')}
         if kind == 'task_close':
             try:
                 r = self.task_closer(a['task_id'], True)
@@ -1115,7 +1155,9 @@ class WiseOne:
                 self._trace('done', aid, now, kind=kind, thread=a['thread'], **extra)
                 return {'ok': True, 'message': f'Wysłano odpowiedź do wątku „{a["title"]}” ({a["project"]}).', 'can_undo': False}
             self._trace('failed', aid, now, kind=kind, thread=a['thread'], error=r.get('error'), **extra)
-            return {'ok': False, 'message': f'Nie udało się wysłać odpowiedzi do T3: {r.get("error")}.', 'can_undo': False}
+            return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
+                    'message': f'Nie udało się wysłać odpowiedzi do T3: {r.get("error")}.'
+                               + (' Mogła jednak dojść.' if r.get('unsure') else '')}
         if kind == 'build_rerun':
             try:
                 r = self.build_rerunner(a['full_name'], a['run_id'])
@@ -1127,7 +1169,7 @@ class WiseOne:
             self._trace('failed', aid, now, kind=kind, repo=a['full_name'], run_id=a['run_id'], error=r.get('error'), **extra)
             return {'ok': False, 'message': f'Nie udało się ponowić builda {a["full_name"]}: {r.get("error")}.', 'can_undo': False}
         if kind == 'thread':
-            tid = f'polecenie-{time.strftime("%Y%m%d-%H%M%S", time.localtime(now))}'
+            tid = self._order_id(aid, now)
             at = max(a.get('at', now), now)
             spec = self.models[a['model']]
             if at > now:
@@ -1153,7 +1195,9 @@ class WiseOne:
                 self._trace('done', aid, now, kind=kind, thread=r['thread'], **extra)
                 return {'ok': True, 'message': f'Ruszył wątek w T3 ({a["repo"]}, {spec["label"]}): „{a["text"]}”.', 'can_undo': False}
             self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
-            return {'ok': False, 'message': f'Nie udało się odpalić wątku w T3: {r.get("error")}.', 'can_undo': False}
+            return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
+                    'message': f'Nie udało się odpalić wątku w T3: {r.get("error")}.'
+                               + (' Mógł jednak ruszyć: zajrzyj do T3.' if r.get('unsure') else '')}
         return {'ok': False, 'message': f'Nieznana akcja: {kind}.', 'can_undo': False}
 
     def undo_action(self, undo_info, aid, now=None, where=None):
@@ -1201,9 +1245,14 @@ class WiseOne:
                     else {'ok': False, 'message': f'Nie udało się uciszyć telefonu: {r.get("error")}'})
         return {'ok': False, 'message': 'Tej akcji nie da się cofnąć.'}
 
+    @staticmethod
+    def _order_id(aid, now):
+        """Names the start and its branch; with the proposal's number, for two may be confirmed in one second."""
+        return f'polecenie-{time.strftime("%Y%m%d-%H%M%S", time.localtime(now))}-{aid.rsplit("-", 1)[-1]}'
+
     def _do_thread(self, a, aid, now):
         """A start like the ones for Vikunja's tasks, only that its "go" is this click."""
-        tid = f'polecenie-{time.strftime("%Y%m%d-%H%M%S", time.localtime(now))}'
+        tid = self._order_id(aid, now)
         at = max(a.get('at', now), now)
         self._schedule({'id': tid, 'title': a['text'], 'repo': a['repo'], 'path': a['path']}, a['model'], '', at, now,
                        order=a['more'], aid=aid)
@@ -1257,6 +1306,7 @@ class WiseOne:
             self.log(f'piwnica-dashboard: wise one test answered: {choice}')
             return []
         if kind == 'daily':
+            self.st['rhythm'][q['part']] = sig
             if choice == 'reply':
                 self.current, self.shown_at = q, now
                 return [('talk', None)]
@@ -1266,8 +1316,7 @@ class WiseOne:
                 self.current, self.shown_at = q, now  # her answer stays in sight while the owner writes back
                 return [('talk', None)]
             if choice == 'undo' and q.get('undo'):
-                res = self.undo_action(q['undo'], q.get('aid') or '?', now=now)
-                self._told(q['undo']['kind'], res['message'], now, ok=res['ok'])
+                self._undo(q, now)
                 return []
             if q.get('action'):
                 self._decide(q, choice, now)

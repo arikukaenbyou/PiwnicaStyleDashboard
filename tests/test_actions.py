@@ -7,6 +7,7 @@ import stat
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 
 from piwnica_dashboard import actions, talk, when
 from piwnica_dashboard import wise_one as wo
@@ -299,13 +300,13 @@ class TestDoing(Tmp):
         self.jobs.pop()()
         (s, model), = self.launched
         self.assertEqual((s['id'], s['path'], s['order'], model),
-                         ('polecenie-20270115-120000', os.path.join(self.repos, 'Luneta'), 'Popraw README.', 'claude-opus-5-6'))
+                         ('polecenie-20270115-120000-2', os.path.join(self.repos, 'Luneta'), 'Popraw README.', 'claude-opus-5-6'))
         q = w.step()
         self.assertEqual((q['text'], q['link']), ('„README” robi Opus 5.6 w T3 Code.', 'https://t3/th9'))
         self.assertEqual((w.st['scheduled'], self.trail()), ([], ['proposed', 'model', 'yes', 'done']))
         cmd = wo.start_command('t3', s, w.models['opus'], 'origin/main')
         self.assertEqual((cmd[cmd.index('--title') + 1], cmd[cmd.index('--branch') + 1]),
-                         ('README', 'wise-one/polecenie-20270115-120000'))
+                         ('README', 'wise-one/polecenie-20270115-120000-2'))
         text = wo.brief(s, 'Opus 5.6', '')
         self.assertTrue(text.startswith('README\n'))
         self.assertIn('\nPopraw README.\n', text)
@@ -318,7 +319,7 @@ class TestDoing(Tmp):
         w.answer(self.ask(w, order)['id'], 'yes')
         self.assertEqual(w.step()['text'], 'Zaplanowane: „README” ruszy dziś 20:00.')
         self.assertIn('Zaplanowany start wątku: „README”, dziś 20:00, Sonnet 5.6.', talk.facts(w, NOON))
-        self.assertTrue(w.cancel('polecenie-20270115-120000'))
+        self.assertTrue(w.cancel('polecenie-20270115-120000-2'))
         self.assertEqual((w.st['scheduled'], self.trail()), ([], ['proposed', 'yes', 'no']))
         w.answer(self.ask(w, order)['id'], 'yes')
         self.now += 8 * 3600
@@ -404,6 +405,70 @@ class TestDoing(Tmp):
         w.answer(q['id'], 'undo')
         self.assertEqual(w.st['reminders'], [])
         self.assertIn('undone', self.trail())
+
+    def test_what_she_does_at_once_is_not_done_under_the_lock(self):
+        w = self.make(auto_actions=['task'])
+        self.made_result = {'id': 7, 'link': 'https://v/tasks/7'}
+        q = self.ask(w, {'kind': 'task', 'text': 'HUD'})
+        self.assertEqual((self.made, q['text'], q['note']), ([], 'Proponuję.', 'Dodaję do Vikunji…'))  # a job of its own
+        self.jobs.pop()()
+        q = w.step()
+        self.assertEqual((len(self.made), q['link'], [c[0] for c in q['choices']]),
+                         (1, 'https://v/tasks/7', ['undo', 'open', 'reply', 'ok']))
+        # "Cofnij" neither, and it can be tried again when it fails
+        results, closed = [{'error': 'HTTP 502'}, {'ok': True}], []
+        w.task_closer = lambda tid, done: (closed.append(tid), results.pop(0))[1]
+        w.answer(q['id'], 'undo')
+        self.assertEqual((closed, w.step()['text']), ([], 'Cofam…'))
+        self.jobs.pop()()
+        q = w.step()
+        self.assertIn('HTTP 502', q['text'])
+        self.assertEqual(q['choices'][0], ['undo', 'Jeszcze raz'])
+        w.answer(q['id'], 'undo')
+        self.jobs.pop()()
+        self.assertEqual((closed, self.trail()), ([7, 7], ['auto', 'done', 'undo_failed', 'undone']))
+        self.assertIn('zamknięto zadanie #7', w.step()['text'])
+
+    def test_a_task_that_may_be_there_all_the_same_says_so_when_added_at_once(self):
+        w = self.make(auto_actions=['task'])
+        self.made_result = {'error': 'TimeoutError', 'unsure': True}
+        self.ask(w, {'kind': 'task', 'text': 'HUD'})
+        self.jobs.pop()()
+        q = w.step()
+        self.assertIn('mogło jednak powstać', q['note'])
+        self.assertNotIn('undo', [c[0] for c in q['choices']])
+
+    def test_after_a_look_at_the_web_a_note_waits_for_the_click(self):
+        gen = SimpleNamespace(topic_names=lambda: ['luneta'], notes=[])
+        gen.add_note = lambda topic, text: (gen.notes.append(text), {'ok': True})[1]
+        for web in (False, True):
+            w = self.make(auto_actions=['genesis_note', 'task'])
+            w.genesis = gen
+            w.talker = lambda text, now, web=web: {'text': 'Dopisuję.', 'mood': 'happy', 'web': web,
+                                                   'action': {'kind': 'genesis_note', 'project': 'luneta', 'text': 'x'}}
+            w.said('dopisz')
+            self.jobs.pop()()
+            self.assertEqual('yes' in [c[0] for c in w.step()['choices']], web)
+            self.assertEqual(w.auto_kinds(web=web), ['task'] if web else ['genesis_note', 'task'])
+        self.assertEqual(gen.notes, [])
+
+    def test_a_task_being_added_when_the_dashboard_stopped_is_told_about(self):
+        w = self.make()
+        w.journal.add('auto', 'x-1', NOON, kind='task', text='HUD')
+        self.assertEqual(w.journal.cut_short(), [('x-1', 'HUD')])
+
+    def test_any_open_task_can_be_closed_by_its_number(self):
+        w = self.make()
+        w.feed(vik={'due': [{'id': 5, 'title': 'Termin'}], 'candidates': [], 'open': {9: 'Inne', 5: 'Termin'}, 'projects': PROJECTS})
+        self.assertEqual(list(w._tasks()), [5, 9])  # what is listed to her first
+        self.assertEqual(actions.check({'kind': 'task_close', 'task_id': 9}, NOON, ['task_close'], tasks=w._tasks())[0]['text'], 'Inne')
+
+    def test_a_build_that_still_runs_is_not_run_again(self):
+        b = {'repo': 'luneta', 'full_name': 'a/luneta', 'run_id': 3, 'status': 'running'}
+        self.assertIn('jeszcze trwa', actions.check({'kind': 'build_rerun', 'repo': 'luneta'}, NOON, ['build_rerun'],
+                                                    builds={'luneta': b})[1])
+        self.assertIsNone(actions.check({'kind': 'build_rerun', 'repo': 'luneta'}, NOON, ['build_rerun'],
+                                        builds={'luneta': dict(b, status='failure')})[1])
 
 
 class TestPrompt(unittest.TestCase):
