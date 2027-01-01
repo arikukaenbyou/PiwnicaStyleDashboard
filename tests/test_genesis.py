@@ -3,8 +3,11 @@ import json
 import os
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from piwnica_dashboard import actions, phone, stt, talk, wise_one
 from piwnica_dashboard.collect import genesis
@@ -52,6 +55,38 @@ class TestGenesisCollector(unittest.TestCase):
         res = g.add_note('rpg-lab', 'Decyzja z telefonu.')
         self.assertTrue(res['ok'])
         self.assertEqual(g.add_note('../bad', 'x')['error'], 'nieprawidłowa nazwa wątku Genesis')
+
+
+    def test_names_of_a_known_list_are_given_without_a_wait(self):
+        t, calls, jobs = [1000.0], [], []
+
+        def run(cmd, **kw):
+            calls.append(threading.current_thread() is threading.main_thread())
+            return Done('luneta  (3)  2027-01-01T23:03:53Z  Wydane.\n')
+
+        g = genesis.Genesis(run=run, clock=lambda: t[0])
+        g._bin = lambda: '/usr/bin/genesis'
+        self.assertEqual(g.topic_names(), ['luneta'])
+        self.assertEqual(calls, [True, True])
+        t[0] += genesis.CACHE_TTL + 1
+        with mock.patch.object(genesis.threading, 'Thread', lambda target, **kw: SimpleNamespace(start=lambda: jobs.append(target))):
+            self.assertEqual(g.topic_names(), ['luneta'])
+        self.assertEqual((len(calls), len(jobs)), (2, 1))  # in the background
+        g._refreshing = False
+        t[0] += genesis.STALE
+        g.topic_names()
+        self.assertEqual(len(calls), 4)  # hours old is asked again first
+
+    def test_times_are_local_and_a_note_of_many_lines_is_one_note(self):
+        tz = os.environ.get('TZ')
+        self.addCleanup(lambda: (os.environ.__setitem__('TZ', tz) if tz else os.environ.pop('TZ', None), time.tzset()))
+        os.environ['TZ'] = 'Europe/Warsaw'
+        time.tzset()
+        out = ('2026-12-20T10:00:00Z  Pierwsza.\n2027-01-01T23:03:53.990Z  Nagłówek:\n- punkt 1\n- punkt 2\n- punkt 3\n- punkt 4\n')
+        self.assertEqual(genesis.parse_show(out), ['20.12 11:00 Pierwsza.', '02.01 00:03 Nagłówek: - punkt 1 - punkt 2 - punkt 3 - punkt 4'])
+        g = SimpleNamespace(snapshot=lambda background=False: {'sessions': [], 'error': None, 'topics': genesis.parse_topics(
+            'luneta  (3)  2027-01-01T23:03:53Z  Wydane.\n')})
+        self.assertIn('- luneta (02.01 00:03): Wydane.', genesis.facts(g))
 
 
 class TestPhoneHomeActionsAndStt(unittest.TestCase):

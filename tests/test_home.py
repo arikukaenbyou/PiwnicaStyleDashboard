@@ -95,6 +95,21 @@ class TestLights(AtHome):
         self.lights.look()
         self.assertEqual((len(self.lights.items), self.lights.error), (3, None))
 
+    def test_without_a_wait_only_while_what_is_known_is_fresh_enough(self):
+        self.lights.look()
+        known, self.house.lights = self.house.lights, {}
+        self.now += home.STALE + 1  # since the evening somebody may have been at the switch
+        self.lights.look_async()
+        self.assertEqual((len(self.house.calls), self.lights.items), (2, []))
+        # Home Assistant was away in the morning; the next question after the pause gets the lights
+        self.house.status = 502
+        self.now += home.FRESH
+        self.lights.look_async()
+        self.house.status, self.house.lights = 200, known
+        self.now += home.PAUSE
+        self.lights.look_async()
+        self.assertEqual((len(self.lights.items), self.lights.error), (3, None))
+
     def test_only_lights_come_through(self):
         odd = [{'id': 'switch.piekarnik', 'state': 'on'}, {'id': 'light.a, switch.b', 'state': 'on'}, {'id': 'light.A'}, 'x',
                {'id': 7}, {}, {'id': 'light.x', 'name': ' ', 'area': 3, 'state': ['on']}]

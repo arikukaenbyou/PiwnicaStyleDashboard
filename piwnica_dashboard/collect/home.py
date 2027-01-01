@@ -1,5 +1,5 @@
 """The lights of the home, from Home Assistant, for Wise One: what they are called, in which room, on or off --
-and one of them switched, turn(), after the owner clicked "Tak" on it (actions.py).
+and one of them switched, turn(), when the owner asked for it (actions.py).
 
 Nothing polls: look() asks when the owner has written to her, at most every FRESH seconds, from the answering
 thread. Lights only: other entities are not read, and turn() refuses an id that is not one light's own
@@ -17,6 +17,7 @@ from .poll import send_json
 
 LIGHT = re.compile(r'light\.[a-z0-9_]+')
 FRESH = 20  # s an answer of Home Assistant is good for
+STALE = 120  # s after which an old answer is not good enough to speak or act on while a new one is fetched
 PAUSE = 60  # s without asking after it failed: her answers must not wait for a house that is away
 MAX_LIGHTS = 80
 CHECKS = (0.4, 0.8, 1.5)  # s before each look whether the light has followed
@@ -58,7 +59,7 @@ class Lights:
         self.url, self.token_file = (url or '').rstrip('/'), token_file
         self.send, self.clock, self.sleep = send, clock, sleep
         self.items, self.error = [], None  # what is known, without asking
-        self.next = 0.0
+        self.next, self.at = 0.0, None  # when to ask again, when the last good answer came
         self._lock = threading.Lock()
         self._refreshing = False
 
@@ -81,17 +82,19 @@ class Lights:
             return
         try:
             self.items, self.error = view(self._ask('POST', '/api/template', {'template': TEMPLATE})), None
-            self.next = now + FRESH
+            self.next, self.at = now + FRESH, now
         except (OSError, ValueError, http.client.HTTPException) as e:
             self.items, self.error = [], _why(e)
             self.next = now + PAUSE
 
     def look_async(self):
-        """Returns immediately with cached lights and refreshes in the background when stale (cold call is sync)."""
-        if not self.items and not self.error and self.next == 0.0:
-            self.look()
+        """look(), without the wait when what is known is at most STALE seconds old: then it is renewed in the
+        background, for the next sentence."""
+        now = self.clock()
+        if now < self.next:
             return
-        if self.clock() < self.next:
+        if self.at is None or not self.items or now - self.at > STALE:
+            self.look()
             return
         with self._lock:
             if self._refreshing:

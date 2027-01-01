@@ -79,6 +79,9 @@ class TestVikunja(unittest.TestCase):
                         {'id': 11, 'title': 'taken', 'priority': 5, 'description': desc},
                         {'id': 12, 'title': 'high', 'priority': 3, 'description': desc, 'updated': 'u12'},
                         {'id': 13, 'title': 'elsewhere', 'priority': 9, 'description': 'Kto bierze: sesja w repo nowhere'}]
+            if q['filter'] == 'done = false':
+                self.assertEqual(q['sort_by'], 'updated')
+                return {'1': [{'id': 77, 'title': 'bez terminu'}], '2': [{'id': 78, 'title': 'starsze'}]}.get(q['page'], [])
             self.assertIn('due_date < now+2d', q['filter'])
             self.assertIn('due_date > now-31d', q['filter'])  # old clutter does not fill the capped page
             return [{'id': 1, 'title': 'pay', 'due_date': iso(NOW + 3600)}]
@@ -96,6 +99,7 @@ class TestVikunja(unittest.TestCase):
         self.assertTrue(all(h == {'Authorization': 'Bearer secret'} for _u, h in calls))
         self.assertTrue(calls[0][0].startswith('https://v.example/api/v1/tasks?'))
         self.assertEqual(d['projects'], {'Inbox': 1, 'Luneta': 15})
+        self.assertEqual(d['open'], {77: 'bez terminu', 78: 'starsze'})
 
     def test_the_names_of_the_projects_once_an_hour_and_their_trouble_costs_nothing_else(self):
         asked, self.now, self.down = [], NOW, False
@@ -116,9 +120,27 @@ class TestVikunja(unittest.TestCase):
         c._fetch()
         self.assertEqual((c._fetch()['projects'], len(asked)), ({'Inbox': 1}, 1))
         self.now, self.down = NOW + 3601, True
-        self.assertEqual(c._fetch(), {'due': [], 'candidates': [], 'projects': {'Inbox': 1}, 'error': None})  # the last known
+        self.assertEqual(c._fetch(), {'due': [], 'candidates': [], 'projects': {'Inbox': 1}, 'open': {}, 'error': None})  # the last known
         c._fetch()
         self.assertEqual(len(asked), 3)  # asked again with every look until it works
+
+    def test_closing_a_task_keeps_everything_else_in_it(self):
+        task = {'id': 7, 'title': 'HUD', 'description': '<p>plan</p>', 'priority': 3, 'due_date': '2027-01-20T10:00:00Z',
+                'repeat_after': 86400, 'reminders': [{'reminder': '2027-01-20T09:00:00Z'}], 'assignees': [{'id': 1}], 'done': False}
+        sent, answer = [], task
+
+        def send(url, headers=None, method='GET', body=None, **kw):
+            sent.append((method, url, body))
+            if method == 'GET' and isinstance(answer, Exception):
+                raise answer
+            return answer if method == 'GET' else body
+
+        self.assertTrue(vikunja.close_task('https://v', 'tok', 7, send=send)['ok'])
+        self.assertEqual(sent, [('GET', 'https://v/api/v1/tasks/7', None), ('POST', 'https://v/api/v1/tasks/7', dict(task, done=True))])
+        for answer in (OSError('HTTP 502'), None, {'id': 8}, []):  # not read: then nothing is written either
+            sent.clear()
+            self.assertIn('error', vikunja.close_task('https://v', 'tok', 7, send=send))
+            self.assertEqual([m for m, _u, _b in sent], ['GET'])
 
     def test_a_new_task_is_one_put_with_the_text_escaped(self):
         sent = []

@@ -1,7 +1,8 @@
 """Vikunja (the owner's single work queue): tasks whose due date is near or past, and tasks an agent
-session on this machine may pick up -- for Wise One to ask about. The collectors only read; the one thing
-written to Vikunja from here is a new task, create_task(), after the owner clicked "Tak" on it (actions.py).
-Nothing here changes, closes or deletes a task (a thread started for one claims it itself, with a "biorę:" comment).
+session on this machine may pick up -- for Wise One to ask about. The collectors only read. Two things are
+written to Vikunja from here, both for the owner (actions.py): a new task, create_task(), and "done" on one,
+close_task(). Nothing here deletes a task or changes what it says (a thread started for one claims it itself,
+with a "biorę:" comment).
 
 A task an agent may take names it in its description: "Kto bierze: sesja w repo <repo> (<host>) …".
 The repo is looked up under [wise_one] repos_dir (or in the repos map); a task meant for another
@@ -23,6 +24,7 @@ TAKER = re.compile(r'Kto bierze\s*:?\s*(.{0,240})', re.S | re.I)
 REPO = re.compile(r'sesja\s+w\s+repo\s+([\w.+-]+)(?:\s*\(([^)]*)\))?', re.I)
 MAX_BACKOFF = 3600
 PROJECTS_EVERY = 3600  # s between two looks at the names of the projects
+OPEN_EVERY, OPEN_PAGES = 900, 10  # s between two looks at all open tasks, pages of them at most
 CLOSED_GAP = 600  # s without a successful look after which what was closed meanwhile is old news
 
 
@@ -141,8 +143,9 @@ def create_task(base, tok, project_id, title, text='', send=send_json):
 
 
 def close_task(base, tok, task_id, done=True, send=send_json):
-    """Marks a Vikunja task done (or reopens it when done=False): {'ok': True, 'id', 'done'} or {'error'}.
-    Never deletes a task."""
+    """Marks a Vikunja task done (or reopens it when done=False): {'ok': True, 'id', 'done'} or {'error'}, with
+    'unsure' like create_task. Never deletes a task. Vikunja takes what is posted for the whole task and empties
+    the fields left out (the description, dates, reminders), so the task is read first and sent back whole."""
     base = (base or '').rstrip('/')
     if not base or not tok:
         return {'error': 'no token' if base else 'no vikunja_url'}
@@ -152,9 +155,15 @@ def close_task(base, tok, task_id, done=True, send=send_json):
         return {'error': 'nieprawidłowy numer zadania'}
     if tid <= 0:
         return {'error': 'nieprawidłowy numer zadania'}
+    url, headers = f'{base}/api/v1/tasks/{tid}', {'Authorization': f'Bearer {tok}'}
     try:
-        send(f'{base}/api/v1/tasks/{tid}', headers={'Authorization': f'Bearer {tok}'},
-             timeout=10, method='POST', body={'done': bool(done)}, max_bytes=1 << 20, total=15)
+        task = send(url, headers=headers, timeout=10, max_bytes=4 << 20, total=15)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        return {'error': f'{e if str(e).startswith("HTTP ") else f"{type(e).__name__}: {e}"}'[:120]}
+    if not isinstance(task, dict) or task.get('id') != tid:
+        return {'error': 'nie mogę odczytać zadania'}
+    try:
+        send(url, headers=headers, timeout=10, method='POST', body=dict(task, done=bool(done)), max_bytes=4 << 20, total=15)
     except (ConnectionRefusedError, socket.gaierror) as e:
         return {'error': f'{type(e).__name__}: {e}'[:120]}
     except (OSError, http.client.HTTPException) as e:
@@ -180,6 +189,7 @@ class VikunjaCollector:
         self.fetch, self.clock = fetch, clock
         self.interval = interval
         self.projects, self.projects_at = {}, None  # {name: id}, for a task the owner asks Wise One to add
+        self.open, self.open_at = {}, None  # {id: title}, for a task the owner asks her to close by its number
         self.poller = Poller(self._fetch, interval, background=background)
 
     def _get(self, path, tok, **query):
@@ -214,7 +224,24 @@ class VikunjaCollector:
                           'priority': t.get('priority') or 0, 'updated': t.get('updated') or '',
                           'text': plain(t.get('description'))[:2000]})
         return {'due': due_items(due, now, self.overdue_max_days), 'candidates': cands,
-                'projects': self._projects(tok, now), 'error': None}
+                'projects': self._projects(tok, now), 'open': self._open(tok, now), 'error': None}
+
+    def _open(self, tok, now):
+        """Every open task, the last changed first, looked at less often than the rest."""
+        if self.open_at is None or now - self.open_at >= OPEN_EVERY:
+            found = {}
+            try:
+                for page in range(1, OPEN_PAGES + 1):
+                    rows = self._get('/tasks', tok, filter='done = false', per_page=200, page=page,
+                                     sort_by='updated', order_by='desc') or ()
+                    new = {t['id']: t.get('title') or '?' for t in rows if t['id'] not in found}
+                    found.update(new)
+                    if not new:  # the server decides how many a page holds: the end is a page without news
+                        break
+                self.open, self.open_at = found, now
+            except (OSError, ValueError, AttributeError, KeyError, TypeError, http.client.HTTPException):
+                pass  # the last ones known; asked again with the next look
+        return self.open
 
     def _projects(self, tok, now):
         """The names once an hour. Without them she cannot add a task; the rest does not wait for them."""
