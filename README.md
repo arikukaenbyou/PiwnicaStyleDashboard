@@ -317,6 +317,10 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   services > Helpers > Change device type of a switch*). After your *Tak* the dashboard looks whether the light has
   followed and says so when it has not. Home Assistant is asked only when you write to her, never in the background.
   Its token can do everything your account there can, the limit to lights is the dashboard's: guard the file.
+- **Your lost phone (optional):** `find_phone_command`, a command of your own that makes the phone ring, for example
+  through the notify service of Home Assistant's app. Ask her where your phone is and she runs it at once; *Ucisz*
+  (on the phone *Cofnij*) runs it with `--stop`. It returns 0 when the phone rings, and its last line is shown to
+  you. It runs as it stands in the config, without a shell and with nothing from the model in it.
 - **What the model behind her can reach:** nothing by itself. The call has no MCP servers, no settings and no tools. `talk_tools = ["WebSearch",
   "WebFetch"]` lets her look things up on the web (such an answer takes about ten seconds); nothing else is
   accepted there. With them on, the text of a page she reads is in the same call as what she knows (the titles
@@ -478,6 +482,9 @@ kliknięcia i omija postać na tapecie (maska holdout).
   Lampy, którą Home Assistant ma jako `switch.*`, nie zobaczy, dopóki nie zrobisz z niej światła w Home Assistancie
   (*Ustawienia > Urządzenia oraz usługi > Pomocnicy > Zmień typ przełącznika*). Po „Tak” dashboard sprawdza, czy
   światło się przełączyło, i mówi, gdy nie. Pyta tylko wtedy, gdy do niej piszesz, nigdy w tle.
+- **Zgubiony telefon (`find_phone_command`):** Twoje polecenie, które dzwoni na telefon, na przykład przez powiadomienie
+  aplikacji Home Assistant. Zapytana, gdzie jest telefon, uruchamia je od razu; „Ucisz” (w telefonie „Cofnij”) woła je
+  z `--stop`. Kod 0 znaczy, że telefon dzwoni, a ostatnią linię wyniku widzisz w dymku. Model nic do niego nie dopisuje.
 - **Rytm dnia (`rhythm`, `rhythm_morning`, `rhythm_evening`):** najwyżej raz rano (`[8, 12]`) podaje plan dnia z
   kalendarza / panelu „co teraz”, terminów Vikunji, czekających wątków T3, przypomnień i alertów homelabu, a raz
   wieczorem (`[20, 23]`) pyta o domknięcie (co dziś ruszyło i co jeszcze wisi). Daty zapisują się w `wise-one.json`,

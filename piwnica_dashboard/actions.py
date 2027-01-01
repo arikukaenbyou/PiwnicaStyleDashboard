@@ -15,14 +15,15 @@ import time
 from .private import append, held, state_dir, write
 from .when import fmt_when, read_time
 
-KINDS = ('remind', 'task', 'task_close', 'thread', 'thread_reply', 'light', 'genesis_note', 'build_rerun', 'game_restart')
-AUTO_ALLOWED = frozenset(('light', 'remind', 'task', 'genesis_note'))
+KINDS = ('remind', 'task', 'task_close', 'thread', 'thread_reply', 'light', 'genesis_note', 'find_phone', 'build_rerun',
+         'game_restart')
+AUTO_ALLOWED = frozenset(('light', 'remind', 'task', 'genesis_note', 'find_phone'))
 AUTO_MAX = 2
 BIOMETRIC_KINDS = frozenset(('build_rerun', 'game_restart'))
 STATION_FORBIDDEN = frozenset(('build_rerun', 'game_restart'))
 NAMES = {'remind': 'Przypomnienie', 'task': 'Zadanie w Vikunji', 'task_close': 'Zamknięcie zadania',
          'thread': 'Wątek w T3 Code', 'thread_reply': 'Odpowiedź do wątku T3', 'light': 'Światło',
-         'genesis_note': 'Notatka w Genesis', 'build_rerun': 'Ponowienie builda', 'game_restart': 'Restart serwera gry'}
+         'genesis_note': 'Notatka w Genesis', 'find_phone': 'Szukanie telefonu', 'build_rerun': 'Ponowienie builda', 'game_restart': 'Restart serwera gry'}
 STATES = {'on': 'zapalone', 'off': 'zgaszone', None: 'niedostępne'}  # of a light (collect/home.py)
 MODELS = ('sonnet', 'opus', 'neon')
 TEXT_MAX = 200  # characters of what a reminder says, of a title
@@ -69,6 +70,9 @@ FIELDS = {
     'genesis_note': '  - kind "genesis_note" to dopisanie krótkiej notatki/decyzji do wątku projektowego w Genesis '
                     '(genesis topic note). project: nazwa wątku z listy Genesis w danych (np. "wise-one-asystentka", '
                     '"rpg-lab"); text: treść notatki (jedno zwięzłe zdanie).\n',
+    'find_phone': '  - kind "find_phone" to dzwonienie na zgubiony telefon właściciela, głośno, także gdy jest wyciszony. '
+                  'Proponuj od razu, gdy pyta, gdzie jest jego telefon, albo prosi, żeby go znaleźć lub na niego zadzwonić; '
+                  'nie dopytuj. Dzwoni tylko jego własny telefon, innych nie umiesz. text: "telefon".\n',
     'build_rerun': '  - kind "build_rerun" to ponowienie ostatniego builda CI w Forgejo dla repozytorium z listy buildów w danych. '
                    'repo: dokładna nazwa repozytorium z listy buildów; text: krótki powód/opis. Wymaga potwierdzenia i odcisku palca.\n',
     'game_restart': '  - kind "game_restart" to restart serwera gry z listy serwerów w danych (tylko te z możliwością restartu). '
@@ -128,6 +132,8 @@ def check(raw, now, kinds=KINDS, projects=None, repos=None, inbox='', lights=(),
         return None, f'{NAMES[kind].lower()}: to jest tu wyłączone'
     if kind == 'light':
         return _check_light(raw, lights)
+    if kind == 'find_phone':  # nothing in it is the model's: there is one phone, and the config says how
+        return {'kind': 'find_phone', 'text': 'telefon właściciela'}, None
     if kind == 'task_close':
         return _check_task_close(raw, tasks or {})
     if kind == 'thread_reply':
@@ -257,6 +263,8 @@ def details(a, now, label='', warn=''):
         return f'{"Zapalenie" if a["state"] == "on" else "Zgaszenie"} światła przez Home Assistant:\n{a["text"]}, {a["light"]}'
     if a['kind'] == 'genesis_note':
         return f'Notatka w Genesis, wątek „{a["project"]}”:\n{a["text"]}'
+    if a['kind'] == 'find_phone':
+        return 'Głośne dzwonienie na Twój telefon, także wyciszony.'
     if a['kind'] == 'thread_reply':
         return f'Odpowiedź do wątku w T3 Code „{a["title"]}” ({a["project"]}):\n{a["text"]}'
     if a['kind'] == 'build_rerun':

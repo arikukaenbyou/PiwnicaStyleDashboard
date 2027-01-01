@@ -53,8 +53,9 @@ DEFAULTS = {
                  'talk_effort': 'low', 'talk_timeout': 90, 'talk_tools': [], 'talk_history': 8, 'talk_show_min': 3,
                  'talk_daily': 200,
                  'talk_actions': ['remind', 'task', 'task_close', 'thread', 'thread_reply', 'light', 'genesis_note',
-                                  'build_rerun', 'game_restart'],
-                 'auto_actions': ['light', 'remind', 'task', 'genesis_note'],
+                                  'find_phone', 'build_rerun', 'game_restart'],
+                 'auto_actions': ['light', 'remind', 'task', 'genesis_note', 'find_phone'],
+                 'find_phone_command': [],
                  'task_project': 'Inbox',
                  'forgejo_url': '', 'forgejo_token_file': '',
                  'genesis': 'genesis', 'stt': True, 'stt_model': 'medium', 'stt_idle_min': 10, 'stt_threads': 8,
@@ -378,13 +379,17 @@ talk_daily = 200
 # What she may propose to do when you ask for it: "remind" (a reminder in the bubble at a time you name), "task" (a
 # new Vikunja task), "task_close" (mark a Vikunja task done), "thread" (a T3 Code thread for an order, in a new
 # worktree of a repo in repos_dir), "thread_reply" (send a message to a T3 thread), "light" (one light of the home on
-# or off, needs ha_url below), "genesis_note" (append a note to a Genesis topic), "build_rerun" (rerun a Forgejo CI
+# or off, needs ha_url below), "genesis_note" (append a note to a Genesis topic), "find_phone" (your lost phone rings,
+# needs find_phone_command below), "build_rerun" (rerun a Forgejo CI
 # build), "game_restart" (restart an allowed game server via the phone). Every step is kept in
 # ~/.local/state/piwnica-dashboard/wise-one-actions.jsonl. [] = she only talks.
-talk_actions = ["remind", "task", "task_close", "thread", "thread_reply", "light", "genesis_note", "build_rerun", "game_restart"]
+talk_actions = ["remind", "task", "task_close", "thread", "thread_reply", "light", "genesis_note", "find_phone", "build_rerun", "game_restart"]
 # Small actions run at once with an "Undo" button (at most 2 per answer; genesis_note cannot be undone and says so).
-# Only ["light", "remind", "task", "genesis_note"] are ever allowed here; [] = every action waits for a tap/click.
-auto_actions = ["light", "remind", "task", "genesis_note"]
+# Only ["light", "remind", "task", "genesis_note", "find_phone"] are ever allowed here; [] = every action waits for a tap/click.
+auto_actions = ["light", "remind", "task", "genesis_note", "find_phone"]
+# Your own command that makes your lost phone ring, e.g. ["~/.local/bin/find-my-phone"]: it returns at once with 0 when
+# the phone rings, stops it with --stop, and the last line it prints is shown to you. [] = she cannot do it.
+find_phone_command = []
 # The Vikunja project for a new task that fits none of the others.
 task_project = "Inbox"
 # The lights of your home: the address of Home Assistant and a file (chmod 600) with a long-lived access token (your

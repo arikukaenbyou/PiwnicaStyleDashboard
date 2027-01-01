@@ -34,7 +34,7 @@ import time
 
 from . import actions, config as config_mod, context, rhythm
 from . import triage as triage_mod
-from .collect import builds, genesis, home, vikunja
+from .collect import builds, findphone, genesis, home, vikunja
 from .when import at_clock, fmt_when, slot_time
 
 FOREVER = 4102444800  # 2100-01-01: "do not ask about this again" (until its signature changes)
@@ -231,7 +231,7 @@ class WiseOne:
 
     def __init__(self, sec, path=None, clock=time.time, log=print, spawn=in_thread, triager=None, launcher=None,
                  front=context.front_app, talker=None, tasker=None, journal=None, lights=None, gen=None,
-                 task_closer=None, thread_sender=None, build_rerunner=None, config_path=None):
+                 task_closer=None, thread_sender=None, build_rerunner=None, config_path=None, phone_ringer=None):
         self.sec = sec or {}
         self.path = path or state_path()
         self.config_path = config_path
@@ -250,6 +250,7 @@ class WiseOne:
             self.sec.get('forgejo_url') or 'https://git.ariku.pl',
             builds.read_token(self.sec.get('forgejo_token_file') or '~/.config/piwnica-dashboard/forgejo.token'),
             full_name, run_id))
+        self.phone_ringer = phone_ringer or (lambda stop=False: findphone.ring(self.sec, stop=stop))
         self.lights = lights or home.Lights.from_config(self.sec)  # None = no Home Assistant
         self.genesis = gen if gen is not None else (
             genesis.Genesis(self.sec['genesis']) if self.sec.get('genesis') else None)
@@ -754,6 +755,7 @@ class WiseOne:
         there = {'remind': lambda: True, 'task': self._projects, 'task_close': self._tasks,
                  'thread': self._repos, 'thread_reply': self._threads,
                  'light': lambda: self.lights and self.lights.items, 'genesis_note': self._topics,
+                 'find_phone': lambda: findphone.command(self.sec),
                  'build_rerun': self._builds,
                  'game_restart': lambda: any(v.get('canRestart') for v in (game_servers or {}).values())}
         return [k for k in self._wanted() if there[k]()]
@@ -819,6 +821,9 @@ class WiseOne:
             if why:
                 self._trace('refused', aid, now, kind=str(r['action'].get('kind'))[:20], why=why,
                             text=actions.clean(r['action'].get('text'), actions.TEXT_MAX))
+        if a and a['kind'] == 'find_phone' and a['kind'] in self.auto_kinds():
+            self._ring(said, r['text'], a, aid, now, auto=True, mood=r.get('mood'), note=note)
+            return
         if a and a['kind'] in self.auto_kinds():
             res = self.execute_confirmed(a, aid, now=now, auto=True)
             status_line = res['message']
@@ -868,6 +873,8 @@ class WiseOne:
                             'light': self._do_light, 'genesis_note': self._do_genesis_note}
                 if a['kind'] in handlers:
                     handlers[a['kind']](a, aid, now)
+                elif a['kind'] == 'find_phone':
+                    self._ring(q['said'], q['text'], a, aid, now, already_traced=True, note=q.get('note'))
                 else:
                     self._do_sync_in_thread(a, aid, now)
             else:
@@ -884,6 +891,27 @@ class WiseOne:
                 self.reload_if_changed()
                 self._finish(aid, a['kind'], res['ok'], res['message'], res.get('link'),
                              already_traced=True)
+            if self.on_change:
+                self.on_change()
+
+        self.spawn(work)
+
+    def _ring(self, said, text, a, aid, now, auto=False, already_traced=False, mood=None, note=None):
+        """The lost phone: asked without the lock, for a phone that is off is waited for; "Cofnij" stops it."""
+        lines = [note] if note else []
+        self._talk_q(said, text, [], now, mood=mood, aloud=self.talk_seq, wait=True, doing=aid, note='\n'.join(lines + ['Dzwonię…']))
+
+        def work():
+            res = self.execute_confirmed(a, aid, now=self.clock(), auto=auto, already_traced=already_traced)
+            with self.lock:
+                self.reload_if_changed()
+                if self.current is not None and self.current.get('doing') == aid:
+                    undo = res.get('undo') if res['ok'] else None
+                    self._talk_q(said, text, ([('undo', 'Ucisz')] if undo else []) + [('reply', 'Odpowiedz'), ('ok', 'OK')],
+                                 self.clock(), mood=mood if res['ok'] else 'worried', aid=aid,
+                                 note='\n'.join(lines + [res['message']]), **({'undo': undo} if undo else {}))
+                else:
+                    self._finish(aid, a['kind'], res['ok'], res['message'], already_traced=True)
             if self.on_change:
                 self.on_change()
 
@@ -1067,6 +1095,17 @@ class WiseOne:
                 return {'ok': True, 'message': f'Dopisane do Genesis ({a["project"]}): {a["text"]}{suffix}', 'can_undo': False}
             self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
             return {'ok': False, 'message': f'Błąd Genesis ({a["project"]}): {r.get("error")}.', 'can_undo': False}
+        if kind == 'find_phone':
+            try:
+                r = self.phone_ringer()
+            except Exception as e:  # noqa: BLE001
+                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+            if r.get('ok'):
+                self._trace('done', aid, now, kind=kind, **extra)
+                return {'ok': True, 'message': r.get('message') or 'Telefon dzwoni.', 'can_undo': True,
+                        'undo': {'kind': 'find_phone', 'text': a['text']}}
+            self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
+            return {'ok': False, 'message': f'Nie dodzwoniłam się: {r.get("error")}', 'can_undo': False}
         if kind == 'thread_reply':
             try:
                 r = self.thread_sender(a['thread'], a['text'])
@@ -1151,6 +1190,15 @@ class WiseOne:
                 return {'ok': True, 'message': f'Cofnięto: zamknięto zadanie #{undo_info["task_id"]} „{undo_info.get("text", "")}”.'}
             self._trace('undo_failed', aid, now, kind=kind, task=undo_info['task_id'], error=r.get('error'), **extra)
             return {'ok': False, 'message': f'Nie udało się cofnąć zadania #{undo_info["task_id"]}: {r.get("error")}.'}
+        if kind == 'find_phone':
+            try:
+                r = self.phone_ringer(stop=True)
+            except Exception as e:  # noqa: BLE001
+                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+            self._trace('undone' if r.get('ok') else 'undo_failed', aid, now, kind=kind,
+                        **({} if r.get('ok') else {'error': r.get('error')}), **extra)
+            return ({'ok': True, 'message': r.get('message') or 'Telefon już nie dzwoni.'} if r.get('ok')
+                    else {'ok': False, 'message': f'Nie udało się uciszyć telefonu: {r.get("error")}'})
         return {'ok': False, 'message': 'Tej akcji nie da się cofnąć.'}
 
     def _do_thread(self, a, aid, now):
