@@ -486,6 +486,10 @@ class TestPermissionsAndStation(Tmp):
         aid = self.propose({'kind': 'task_close', 'task_id': 55})['homeActions'][0]['id']
         self.assertEqual(self.http('/wise-one/act', {'id': aid})[0], 200)
         self.assertEqual(self.wise._tasks(), {})
+        # Vikunja looked at after that knows better: reopened there, and another one done there
+        self.propose({'kind': 'task', 'project': 'Inbox', 'text': 'Inne'})
+        self.wise.feed(vik={'due': [{'id': 55, 'title': 'Zrób zakupy'}], 'open': {}, 'at': NOON + 1, 'open_at': NOON + 1})
+        self.assertEqual(self.wise._tasks(), {55: 'Zrób zakupy'})
 
     def test_a_failed_undo_can_be_tried_again(self):
         aid = self.propose({'kind': 'light', 'light': 'light.biurko', 'state': 'on'})['autoActions'][0]['id']

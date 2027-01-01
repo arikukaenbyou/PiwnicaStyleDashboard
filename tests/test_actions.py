@@ -451,6 +451,10 @@ class TestDoing(Tmp):
             self.assertEqual('yes' in [c[0] for c in w.step()['choices']], web)
             self.assertEqual(w.auto_kinds(web=web), ['task'] if web else ['genesis_note', 'task'])
         self.assertEqual(gen.notes, [])
+        gen.add_note = lambda topic, text: {'error': 'TimeoutExpired', 'unsure': True}
+        w.answer(w.owner_question()['id'], 'yes')
+        self.jobs.pop()()
+        self.assertIn('mogła jednak powstać', w.step()['text'])
 
     def test_a_task_being_added_when_the_dashboard_stopped_is_told_about(self):
         w = self.make()

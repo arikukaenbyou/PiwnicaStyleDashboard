@@ -224,7 +224,8 @@ class VikunjaCollector:
                           'priority': t.get('priority') or 0, 'updated': t.get('updated') or '',
                           'text': plain(t.get('description'))[:2000]})
         return {'due': due_items(due, now, self.overdue_max_days), 'candidates': cands,
-                'projects': self._projects(tok, now), 'open': self._open(tok, now), 'error': None}
+                'projects': self._projects(tok, now), 'open': self._open(tok, now), 'error': None,
+                'at': now, 'open_at': self.open_at}  # when each was read: what was done here since then is newer
 
     def _open(self, tok, now):
         """Every open task, the last changed first, looked at less often than the rest."""

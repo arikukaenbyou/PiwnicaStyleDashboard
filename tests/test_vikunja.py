@@ -120,7 +120,9 @@ class TestVikunja(unittest.TestCase):
         c._fetch()
         self.assertEqual((c._fetch()['projects'], len(asked)), ({'Inbox': 1}, 1))
         self.now, self.down = NOW + 3601, True
-        self.assertEqual(c._fetch(), {'due': [], 'candidates': [], 'projects': {'Inbox': 1}, 'open': {}, 'error': None})  # the last known
+        doc = c._fetch()
+        self.assertEqual((doc.pop('at'), doc.pop('open_at')), (self.now, self.now))
+        self.assertEqual(doc, {'due': [], 'candidates': [], 'projects': {'Inbox': 1}, 'open': {}, 'error': None})  # the last known
         c._fetch()
         self.assertEqual(len(asked), 3)  # asked again with every look until it works
 

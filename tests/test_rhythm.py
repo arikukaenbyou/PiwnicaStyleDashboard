@@ -6,6 +6,7 @@ import unittest
 from datetime import datetime
 
 from piwnica_dashboard import config, rhythm, wise_one
+from piwnica_dashboard.collect import afterlife, builds, updates
 
 
 def at(year, month, day, hour, minute=0):
@@ -78,6 +79,31 @@ class TestRhythmModule(unittest.TestCase):
                 'builds': {'items': [], 'error': 'HTTP 502'}, 'now': {'error': 'timed out'}, 'updates': {'error': 'no token'}})
             self.assertNotIn(clear, doc['text'] + doc['say'])
             self.assertIn('kalendarz, buildy: brak danych', doc['text'])  # no token: not set up, nothing is missing
+
+    def test_a_server_that_went_away_in_the_night_is_not_all_clear(self):
+        now, up = [at(2027, 1, 14, 20, 0)], [True]
+        doc = {'generatedAt': iso_at(2027, 1, 14, 20), 'items': [], 'now': [],
+               'fixedSoon': [{'title': 'Dentysta', 'startAt': iso_at(2027, 1, 15, 10)}]}
+
+        def fetch(url, *args, **kw):
+            if not up[0]:
+                raise OSError('HTTP 502')
+            return doc
+        with tempfile.NamedTemporaryFile('w', suffix='.token') as tok:  # the real collectors: they keep what they had
+            tok.write('lnt_' + 'x' * 43)
+            tok.flush()
+            kw = {'background': False, 'fetch': fetch, 'clock': lambda: now[0]}
+            after = afterlife.AfterlifeCollector('https://x.example', tok.name, **kw)
+            upd = updates.UpdatesCollector('https://x.example', tok.name, **kw)
+            bld = builds.BuildsCollector('https://git.example', tok.name, **kw)
+
+            def panels():
+                return {'now': after.sample()[1], 'updates': upd.sample(), 'builds': bld.sample()}
+            panels()
+            up[0], now[0] = False, at(2027, 1, 15, 9, 0)
+            text = rhythm.build('morning', now[0], t3={'items': []}, vik={'due': []}, panels=panels())['text']
+        self.assertNotIn('czysto', text)
+        self.assertIn('kalendarz, buildy, aktualizacje: brak danych', text)
 
     def test_the_verb_goes_with_the_number_of_threads(self):
         for n, day, evening in ((1, 'działa 1 wątek', 'pracuje jeszcze 1 wątek'), (2, 'działają 2 wątki', 'pracują jeszcze 2 wątki'),

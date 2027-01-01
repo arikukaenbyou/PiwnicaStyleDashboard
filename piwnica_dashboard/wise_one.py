@@ -721,19 +721,29 @@ class WiseOne:
 
     def _tasks(self):
         """{id: title} of the open tasks, the ones with a date or for an agent first."""
-        vik = self.vik or {}
+        vik, now = self.vik or {}, self.clock()
+        with self.lock:
+            self.changed = {tid: v for tid, v in self.changed.items() if now - v[1] < CHANGED_FOR}
+            changed = dict(self.changed)
+
+        def closed_since(tid, at):
+            """Closed here after that list was read: the list does not know it yet."""
+            title, when = changed.get(tid, ('', 0))
+            return title is None and when >= (at or 0)
         out = {row['id']: str(row.get('title') or '?') for row in [*(vik.get('due') or ()), *(vik.get('candidates') or ())]
-               if isinstance(row, dict) and isinstance(row.get('id'), int)}
+               if isinstance(row, dict) and isinstance(row.get('id'), int) and not closed_since(row['id'], vik.get('at'))}
         for tid, title in (vik.get('open') or {}).items():
-            out.setdefault(tid, str(title))
-        now = self.clock()
-        self.changed = {tid: v for tid, v in self.changed.items() if now - v[1] < CHANGED_FOR}
-        for tid, (title, _) in self.changed.items():  # done here since Vikunja was last looked at
-            if title is None:
-                out.pop(tid, None)
-            else:
+            if not closed_since(tid, vik.get('open_at')):
+                out.setdefault(tid, str(title))
+        for tid, (title, when) in changed.items():
+            if title is not None and when >= (vik.get('open_at') or 0):
                 out.setdefault(tid, title)
         return out
+
+    def _task_changed(self, tid, title=None):
+        """Remembers a task added (`title`) or closed here until the lists from Vikunja know it."""
+        with self.lock:
+            self.changed[tid] = (title, self.clock())
 
     def _threads(self):
         out = {}
@@ -1011,7 +1021,7 @@ class WiseOne:
             with self.lock:
                 self.reload_if_changed()
                 if r.get('id'):
-                    self.changed[r['id']] = (a['text'], self.clock())
+                    self._task_changed(r['id'], a['text'])
                     self._finish(aid, 'task', True, f'Dodane: #{r["id"]} „{a["text"]}” ({a["project"]}).', r.get('link'),
                                  task=r['id'])
                 else:
@@ -1053,14 +1063,15 @@ class WiseOne:
             try:
                 r = self.genesis.add_note(a['project'], a['text']) if self.genesis else {'error': 'brak genesis'}
             except Exception as e:  # noqa: BLE001
-                r = {'error': f'{type(e).__name__}: {e}'[:120]}
+                r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
             with self.lock:
                 self.reload_if_changed()
                 if r.get('ok'):
                     self._finish(aid, 'genesis_note', True, f'Dopisane do Genesis ({a["project"]}): {a["text"]}')
                 else:
                     self._finish(aid, 'genesis_note', False,
-                                 f'Nie udało się dopisać do Genesis ({a["project"]}): {r.get("error")}.', error=r.get('error'))
+                                 f'Nie udało się dopisać do Genesis ({a["project"]}): {r.get("error")}.'
+                                 + (' Notatka mogła jednak powstać.' if r.get('unsure') else ''), error=r.get('error'))
             self.log(f'piwnica-dashboard: wise one genesis_note {a["project"]}: {r.get("error") or "ok"}')
             if self.on_change:
                 self.on_change()
@@ -1119,7 +1130,7 @@ class WiseOne:
             except Exception as e:  # noqa: BLE001
                 r = {'error': f'{type(e).__name__}: {e}'[:120], 'unsure': True}
             if r.get('id'):
-                self.changed[r['id']] = (a['text'], self.clock())
+                self._task_changed(r['id'], a['text'])
                 self._trace('done', aid, now, kind=kind, task=r['id'], **extra)
                 return {'ok': True, 'message': f'Dodane do Vikunji: #{r["id"]} „{a["text"]}” ({a["project"]}).',
                         'link': r.get('link'), 'can_undo': True,
@@ -1134,7 +1145,7 @@ class WiseOne:
             except Exception as e:  # noqa: BLE001
                 r = {'error': f'{type(e).__name__}: {e}'[:120]}
             if r.get('ok'):
-                self.changed[a['task_id']] = (None, self.clock())
+                self._task_changed(a['task_id'])
                 self._trace('done', aid, now, kind=kind, task=a['task_id'], **extra)
                 return {'ok': True, 'message': f'Zamknięte w Vikunji: #{a["task_id"]} „{a["text"]}”.',
                         'link': r.get('link'), 'can_undo': False}
@@ -1250,7 +1261,7 @@ class WiseOne:
             except Exception as e:  # noqa: BLE001
                 r = {'error': f'{type(e).__name__}: {e}'[:120]}
             if r.get('ok'):
-                self.changed[undo_info['task_id']] = (None, self.clock())
+                self._task_changed(undo_info['task_id'])
                 self._trace('undone', aid, now, kind=kind, task=undo_info['task_id'], **extra)
                 return {'ok': True, 'message': f'Cofnięto: zamknięto zadanie #{undo_info["task_id"]} „{undo_info.get("text", "")}”.'}
             self._trace('undo_failed', aid, now, kind=kind, task=undo_info['task_id'], error=r.get('error'), **extra)
@@ -1460,7 +1471,7 @@ class WiseOne:
                 try:
                     r = self.launcher(s, spec, s.get('reason') or '')
                 except Exception as e:  # noqa: BLE001 -- reported like any failed start
-                    r = {'error': f'{type(e).__name__}: {e}'[:160]}
+                    r = {'error': f'{type(e).__name__}: {e}'[:160], 'unsure': True}
                 with self.lock:
                     self.reload_if_changed()  # before the mark below goes: this start is still under way for _load()
                     self.launching.discard(s['id'])
@@ -1477,12 +1488,13 @@ class WiseOne:
                             self.st['notes'].append({'at': t, 'head': 'Ruszyło', 'link': link, 'text': text})
                     else:
                         self.error = f'start #{s["id"]}: {r.get("error")}'
+                        maybe = ' Mógł jednak ruszyć: zajrzyj do T3.' if r.get('unsure') else ''
                         if s.get('order'):
                             self._finish(s.get('aid') or '?', 'thread', False,
-                                         f'Nie udało się odpalić {named(s)}: {r.get("error")}'[:300], error=r.get('error'))
+                                         f'Nie udało się odpalić {named(s)}: {r.get("error")}'[:260] + maybe, error=r.get('error'))
                         else:
                             self.st['notes'].append({'at': t, 'head': 'Nie ruszyło',
-                                                     'text': f'Nie udało się odpalić #{s["id"]}: {r.get("error")}'[:200]})
+                                                     'text': f'Nie udało się odpalić #{s["id"]}: {r.get("error")}'[:200] + maybe})
                     self.save()
                 self.log(f'piwnica-dashboard: wise one start #{s["id"]} on {spec["model"]}: {r}')
                 if s.get('order') and self.on_change:

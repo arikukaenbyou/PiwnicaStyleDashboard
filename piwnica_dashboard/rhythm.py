@@ -109,9 +109,10 @@ def _homelab_alerts(panels):
 
 
 def _blind(panel):
-    """A panel that is set up and has nothing to show for it: its server is away."""
-    return (isinstance(panel, dict) and panel.get('error') not in (None, '', 'no token')
-            and not any(v for k, v in panel.items() if k not in ('error', 'updater')))
+    """A panel that is set up and could not look: its server is away. What it had before stays in it, so that
+    proves nothing; the builds say it in each repository's row."""
+    return isinstance(panel, dict) and (panel.get('error') not in (None, '', 'no token') or any(
+        isinstance(i, dict) and i.get('status') == 'error' for i in panel.get('items') or ()))
 
 
 def loading(panels):
@@ -134,7 +135,8 @@ def build(part, now, t3=None, vik=None, panels=None, reminders=(), launched=()):
     updates, builds = _homelab_alerts(panels)
     unknown = [name for name, src, known in (('T3', t3, waiting or working), ('Vikunja', vik, due))
                if src.get('error') and not known]
-    unknown += [name for key, name in PANELS.items() if _blind((panels or {}).get(key))]
+    known = {'now': fixed_today, 'builds': builds, 'updates': updates}
+    unknown += [name for key, name in PANELS.items() if _blind((panels or {}).get(key)) and not known[key]]
 
     if part == 'evening':
         return _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds, unknown)
