@@ -74,6 +74,14 @@ Piszesz po polsku.
     - Hook `genesis pilnuj` po włączeniu (`GENESIS_PILNUJ_ZDALNIE=gra`: tylko przy grze, `=1`: zawsze) zatrzymuje długie polecenie uruchomione
       wprost i podaje gotową komendę; świadomy wyjątek to przedrostek `LOKALNIE=1`.
     - Ile poszło poza ariku-pc: `zdalnie --raport`; stan hostów: `zdalnie --stan`.
+13. **Jeden serwer AI na karcie naraz (decyzja właściciela 2027-01-02).** Na ariku-pc (Intel Arc A770, 16 GB) nigdy nie
+    działają równolegle dwa serwery AI korzystające z karty: Ollama, ComfyUI, ACE-Step, VoxCPM, głos Wise One
+    (`audiocpp_server`) i każdy następny. Dotyczy to też krótkich prób, testów i skryptów, które same podnoszą model.
+    - Przed startem modelu uruchamiasz `python3 ~/recon/analiza/recon_gpu_guard.py`: kod 0 to wolna karta, kod 2 zajęta
+      (wypisuje, kto ją trzyma). Przy zajętej karcie nie startujesz: czekasz albo pytasz. Cudzego modelu nie zatrzymujesz bez zgody.
+    - Dłuższą pracę na karcie rezerwujesz: `genesis session lease proj:rpg-lab:karta-intel --ttl <s> --note "co i do kiedy"`,
+      a po niej zwalniasz rezerwację i zatrzymujesz swój model.
+    - Skrypt albo usługa, która sama podnosi model, sprawdza kartę tak samo i przy zajętej odmawia.
 
 ## 3. Zasady techniczne
 
