@@ -351,7 +351,7 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   of silence or a full minute end it too. She is quiet while you speak. The recording is deleted as soon as it is text
   and never leaves the computer; the text then goes the way of a typed sentence. `mic_source` picks a microphone
   other than the system's default. While a game runs the key belongs to the game and the model leaves the memory;
-  `mic = false` does the same at once, without a restart. On a busy Ryzen 5 5600 `medium` takes 4-5 s from letting go to
+  `mic = false` gives the key back at once, without a restart. On a busy Ryzen 5 5600 `medium` takes 4-5 s from letting go to
   the text and 1.3 GB of memory, which is free again after `stt_idle_min` minutes; `stt_model = "small"` takes about 2 s
   and 0.7 GB, with more words misheard. Needs `parec` (libpulse).
 - **One memory with a server (optional):** `link_url` names a server that keeps her memory too, so the desktop and
@@ -519,7 +519,7 @@ kliknięcia i omija postać na tapecie (maska holdout).
   lokalnie faster-whisper na procesorze (`stt_python`, `stt_models_dir`), ten sam co dla telefonu. Mikrofon działa tylko przy
   wciśniętym klawiszu: stuknięcie nic nie robi, Esc przerywa, a nagranie kończy też cisza (`mic_silence`, 4 s) albo
   minuta. Nagranie znika zaraz po rozpoznaniu i nie opuszcza komputera; tekst idzie dalej jak każde wpisane zdanie. W grze skrót wraca do gry, a model zwalnia
-  pamięć; `mic = false` robi to samo od razu, bez restartu. Na obciążonym Ryzenie 5 5600 model `medium` potrzebuje 4–5 s
+  pamięć; `mic = false` oddaje skrót od razu, bez restartu. Na obciążonym Ryzenie 5 5600 model `medium` potrzebuje 4–5 s
   od puszczenia do tekstu i 1,3 GB RAM-u (zwalnia go po `stt_idle_min` minutach), a `stt_model = "small"` ok. 2 s i
   0,7 GB, ale częściej myli słowa. Wymaga `parec` (libpulse).
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.

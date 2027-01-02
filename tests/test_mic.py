@@ -209,6 +209,58 @@ class TestMic(unittest.TestCase):
         m.clock = lambda: later
         self.assertIsNone(m.question())
 
+    def recognising(self):
+        stt = FakeStt(text='pierwsze', ms=3)
+        stt.wait = threading.Event()
+        m = self.make(stt=stt)
+        m.press()
+        self.see('Słucham…')
+        time.sleep(0.15)
+        m.release()
+        self.see('Rozpoznaję…')
+        return m, stt
+
+    def test_a_tap_meanwhile_leaves_the_bubble_to_the_recording_before(self):
+        m, stt = self.recognising()
+        with mock.patch.object(mic, 'HOLD', 5):
+            m.press()
+            m.cancel()  # Esc is about the key that is down, not about the one before
+            stt.wait.set()
+            self.see(None)
+        self.assertEqual(self.said.get(timeout=5), 'pierwsze')
+        self.assertIsNone(m.question())
+
+    def test_switched_off_drops_also_the_one_before_a_tap(self):
+        m, stt = self.recognising()
+        with mock.patch.object(mic, 'HOLD', 5):
+            m.press()
+            m.release()
+            m.enable(False)
+            stt.wait.set()
+            self.see(None)
+        self.assertTrue(self.said.empty())
+        end = time.time() + 5
+        while m.takes and time.time() < end:
+            time.sleep(0.005)
+        self.assertEqual(m.takes, set())
+
+    def test_trouble_is_over_when_the_microphone_hears_again_or_is_off(self):
+        m = self.make(DEAD)
+        m.press()
+        self.see('Nie mogę otworzyć mikrofonu.')
+        m.enable(False)
+        self.assertIsNone(m.trouble())
+        m.error = 'Mikrofon milczy.'
+        with open(os.path.join(self.dir, 'parec'), 'w', encoding='utf-8') as f:
+            f.write(TALKS)
+        self.stt.answer = {'text': ''}
+        m.press()
+        self.see('Słucham…')
+        time.sleep(0.15)
+        m.release()
+        self.see('Rozpoznaję…')
+        self.assertIsNone(m.trouble())
+
     def test_an_earlier_recording_says_nothing_over_a_later_one(self):
         stt = FakeStt(text='pierwsze', ms=3)
         stt.wait = threading.Event()

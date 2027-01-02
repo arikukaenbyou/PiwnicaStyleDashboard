@@ -69,7 +69,7 @@ class TestWiseOneDriver(unittest.TestCase):
         d.limits, d.playing, d.game = lambda: None, lambda: False, lambda: False
         d.voice, d.voice_on, d.said_aloud, d.in_game = None, False, None, False
         d.voice_asks, d.asked_aloud = True, {}
-        d.mic = d.stt = None
+        d.mic = d.stt = d.mic_error = None
         d.spawn = lambda cmd, trouble: self.spawned.append(cmd)
 
     def test_what_was_said_shows_at_once_and_her_answer_comes_with_its_mood(self):
@@ -164,6 +164,15 @@ class TestWiseOneDriver(unittest.TestCase):
             state.update(change)
             d.tick()
             self.assertEqual(d.mic.on, on, change)
+        state['stt'] = False
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            d.tick()
+            d.tick()
+        self.assertEqual(out.getvalue().count('no microphone'), 1)  # said once, and it stays in the status
+        self.assertIn('stt_python', d.status()['error'])
+        state['stt'] = True
+        d.tick()
+        self.assertIsNone(d.status()['error'])
         d.mascot.paused = True  # hidden: nothing would show that the microphone is open
         d.tick()
         self.assertFalse(d.mic.on)
@@ -179,6 +188,18 @@ class TestWiseOneDriver(unittest.TestCase):
         self.assertEqual([t for _, t in m.asked], ['Test?', 'Słucham…', 'Test?'])
         state['trouble'] = 'Nie mogę otworzyć mikrofonu.'
         self.assertEqual(d.status()['error'], 'mic: Nie mogę otworzyć mikrofonu.')
+
+    def test_her_answer_that_comes_while_the_owner_speaks_is_in_sight_and_still_hers_afterwards(self):
+        d, m, state = self.d, self.d.mascot, self.with_mic()
+        d.take_in(['co mam dziś?'])
+        state['says'] = {'id': 'mic#1', 'head': 'Mikrofon', 'text': 'Słucham…', 'wait': True}
+        d.refresh()
+        self.jobs.pop()()  # the answer
+        d.refresh()
+        state['says'] = None  # Esc
+        d.refresh()
+        self.assertEqual(m.asked[-3:], [('Mikrofon', 'Słucham…'), ('Mikrofon: Słucham…', 'Hej.'), ('Ty: co mam dziś?', 'Hej.')])
+        self.assertEqual(len(m.played), 1)
 
     def test_spoken_words_go_the_way_of_typed_ones_and_she_is_quiet_while_the_owner_speaks(self):
         d, calls = self.d, []
@@ -373,7 +394,9 @@ class TestWiseOneDriverStart(unittest.TestCase):
         self.assertEqual((d.mascot.asked, d.mascot.unasked), ([], 1))
 
     def test_the_microphone_and_the_phone_share_one_model(self):
-        d, out = self.start(enabled=True, mic=True, mic_key='<Super>m', phone_listen='127.0.0.1:0')
+        sec = dict(enabled=True, mic=True, mic_key='<Super>m', phone_listen='127.0.0.1:0')
+        with mock.patch('piwnica_dashboard.stt.Transcriber.available', lambda self: True):
+            d, out = self.start(**sec)
         self.addCleanup(d.close)
         self.assertIn(', talk, phone, microphone (Super+M)\n', out)
         self.assertIs(d.phone.transcriber, d.mic.stt)

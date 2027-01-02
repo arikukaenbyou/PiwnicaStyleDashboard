@@ -82,6 +82,10 @@ class Take:
     def __init__(self):
         self.up, self.gone = threading.Event(), threading.Event()  # let go; not wanted any more
 
+    def drop(self):
+        self.gone.set()
+        self.up.set()
+
 
 class Mic:
     def __init__(self, sec, stt, on_text, on_start=lambda: None, on_change=lambda: None, log=print,
@@ -90,16 +94,20 @@ class Mic:
         self.sec, self.stt, self.on_text, self.on_start, self.on_change = sec, stt, on_text, on_start, on_change
         self.log, self.popen, self.which, self.clock = log, popen, which, clock
         self.key = str(sec.get('mic_key') or '<Super>q')
-        self.take, self.bubble, self.seq, self.error = None, None, 0, None
+        self.held = None  # the take whose key is (or was last) down, maybe only a tap
+        self.take = None  # the last one that was more than a tap: the bubble is about it
+        self.takes = set()  # those not done yet: one may be recorded while the one before is being recognised
+        self.bubble, self.seq, self.error = None, 0, None
         self.lock = threading.Lock()
         self.watch = watch(self.press, self.release, self.cancel, log=log)
 
     # -- for the main loop, none of these waits --------------------------------------------------------
     def enable(self, on):
-        """Listen to the key or leave it to everybody else. Switched off, a recording in progress is dropped."""
+        """Listen to the key or leave it to everybody else. Switched off, what is not done yet is dropped."""
         self.watch.want(self.key if on else '')
         if not on:
-            self.cancel()
+            self.error = None
+            self._drop_all()
 
     def question(self):
         """What the bubble says about the microphone right now, None = nothing (wise_one's own question stands)."""
@@ -114,30 +122,44 @@ class Mic:
 
     def close(self):
         self.watch.close()
-        self.cancel()
+        self._drop_all()
+
+    def _drop_all(self):
+        with self.lock:
+            takes = list(self.takes)
+        for t in takes:
+            t.drop()
 
     # -- the key ---------------------------------------------------------------------------------------
     def press(self):
         t = Take()
         with self.lock:
-            self.take = t
+            self.held = t
+            self.takes.add(t)
         threading.Thread(target=self._run, args=(t,), name='mic', daemon=True).start()
 
     def release(self):
-        t = self.take
+        t = self.held
         if t is not None:
             t.up.set()
 
     def cancel(self):
-        t = self.take
+        t = self.held
         if t is not None:
-            t.gone.set()
-            t.up.set()
+            t.drop()
 
     # -- the thread of one recording -------------------------------------------------------------------
     def _run(self, t):
-        if t.up.wait(HOLD):
-            return
+        try:
+            if not t.up.wait(HOLD):
+                with self.lock:
+                    self.take = t
+                self._listen(t)
+        finally:
+            with self.lock:
+                self.takes.discard(t)
+
+    def _listen(self, t):
         try:
             self.on_start()
             threading.Thread(target=self.stt.wake, name='stt-wake', daemon=True).start()  # loads while the owner speaks
@@ -227,4 +249,5 @@ class Mic:
             return None
         if silence.peak < DEAF and not t.gone.is_set():
             raise Trouble('Mikrofon milczy. Sprawdź, czy nie jest wyciszony.')
+        self.error = None  # it hears again
         return bytes(pcm[:len(pcm) - len(pcm) % 2])

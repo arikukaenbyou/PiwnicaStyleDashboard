@@ -14,6 +14,7 @@ import threading
 MODS = {'shift': 1, 'control': 4, 'ctrl': 4, 'primary': 4, 'alt': 8, 'mod1': 8, 'super': 64, 'mod4': 64}
 LOCKS = (0, 2, 16, 18)  # Caps Lock and Num Lock must not matter: the key is taken with each of them
 PRESS, RELEASE, MAPPING = 2, 3, 34  # X11 core events
+BUTTONS = 2  # a MAPPING about the mouse
 RETRY = 30  # s until a key that somebody else has is tried again
 
 
@@ -126,12 +127,13 @@ class Keys:
         return bool(keys[code // 8] & (1 << code % 8))
 
     def events(self):
-        """(kind, keycode) of what has come in, without waiting."""
+        """(kind, keycode) of what has come in, without waiting; for MAPPING (kind, what has changed)."""
         self.x.xcb_flush(self.c)
         while p := self.x.xcb_poll_for_event(self.c):
-            kind, code = ctypes.string_at(p, 2)
+            doc = ctypes.string_at(p, 5)
             self.free(p)
-            yield kind & 0x7f, code
+            kind = doc[0] & 0x7f
+            yield kind, doc[4 if kind == MAPPING else 1]
         if self.x.xcb_connection_has_error(self.c):
             raise ConnectionError('serwer X zamknął połączenie')
 
@@ -148,6 +150,7 @@ class HeldKey:
         self.log, self.connect = log, connect
         self.wanted = self.held = ''
         self.error, self.keys, self.key_code, self.esc, self.is_down = None, None, None, None, False
+        self.moved = False  # another keyboard layout: the same key may have another code now
         self.closed = False
         self.lock = threading.Lock()
         self.thread, self.bell = None, None  # the bell: a pipe that wakes the thread
@@ -178,7 +181,9 @@ class HeldKey:
                 self._settle()
                 for kind, code in self.keys.events():
                     self._event(kind, code)
-                if self.held == self.wanted:  # else the keyboard has changed: taken again right away
+                if self.moved and not self.is_down:  # not in the middle of a sentence
+                    self.moved, self.held = False, None
+                if self.held == self.wanted:  # else it is taken again right away
                     self._wait()
         except (ConnectionError, OSError) as e:
             self._trouble(str(e))
@@ -217,7 +222,7 @@ class HeldKey:
 
     def _event(self, kind, code):
         if kind == MAPPING:
-            self.held = None  # another layout: the same key may have another code now
+            self.moved = self.moved or code != BUTTONS
         elif kind == PRESS and code == self.key_code and not self.is_down and not self.error:
             self.is_down = True
             self.press()

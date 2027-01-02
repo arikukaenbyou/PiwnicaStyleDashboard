@@ -296,7 +296,7 @@ class WiseOneDriver:
         self.wise = wise_one.WiseOne(sec, log=log, config_path=config_path)
         self.talk, self.moods, self.reacted, self.linked = None, sec.get('moods') or {}, None, False
         self.voice, self.voice_on, self.said_aloud, self.in_game, self.in_media = None, bool(sec.get('voice')), None, False, False
-        self.phone = self.stt = self.mic = None
+        self.phone = self.stt = self.mic = self.mic_error = None
         self.voice_asks, self.asked_aloud = sec.get('voice_asks', True), {}
         if sec.get('talk', True):
             from . import talk
@@ -330,7 +330,7 @@ class WiseOneDriver:
         print(f'{TITLE}: wise one on: T3 Code' + (', Vikunja' if self.vik else ' (no vikunja_url)')
               + (', talk' if self.talk else '') + (', memory link' if self.linked else '')
               + (', voice' if self.voice else '') + (', phone' if self.phone else '')
-              + (f', microphone ({pretty(self.mic.key)})' if self.mic and self.mic_on else ''), flush=True)
+              + (f', microphone ({pretty(self.mic.key)})' if self.mic and self.mic_on and self.stt.available() else ''), flush=True)
         GLib.timeout_add_seconds(2, steady(self.tick, 'wise one'))
 
     def hear(self):
@@ -363,7 +363,12 @@ class WiseOneDriver:
         if self.playing() or self.mascot.paused or not self.mascot.ready:
             return False
         on = config_mod.read_value(self.config_path, 'wise_one', 'mic', False) if self.config_path else self.mic_on
-        return bool(on) and self.stt.available()
+        why = ('speech recognition is off or not set up (stt, stt_python, stt_models_dir)'
+               if on and not self.stt.available() else None)
+        if why and why != self.mic_error:
+            print(f'{TITLE}: wise one: no microphone: {why}', flush=True)
+        self.mic_error = why
+        return bool(on) and not why
 
     def _media_quiet(self):
         return bool(getattr(self, 'watching', lambda: False)()) and not bool(getattr(self, 'ask_in_media', False))
@@ -385,6 +390,10 @@ class WiseOneDriver:
         m = self.mascot
         heard = self.mic.question() if self.mic else None
         if heard:  # over whatever stands there, which is back afterwards: a question, an answer on its way
+            if heard.get('wait') and q and q['kind'] == 'talk' and not q.get('wait'):
+                # her answer stays in sight, as it does over the box to write in; it may have come just now
+                heard = dict(q, id=f'{heard["id"]} {q["id"]}', head=f'{heard["head"]}: {heard["text"]}', choices=[],
+                             note=heard.get('note'))
             m.ask(heard)
             return
         if q is None:
@@ -486,8 +495,9 @@ class WiseOneDriver:
         st = self.wise.status()
         if self.voice and self.voice.error:
             st['error'] = st['error'] or f'voice: {self.voice.error}'
-        if self.mic and self.mic.trouble():
-            st['error'] = st['error'] or f'mic: {self.mic.trouble()}'
+        trouble = self.mic and (self.mic_error or self.mic.trouble())
+        if trouble:
+            st['error'] = st['error'] or f'mic: {trouble}'
         return st
 
     def close(self):

@@ -132,6 +132,20 @@ class TestHeldKey(unittest.TestCase):
         self.keys.send((hotkey.MAPPING, 0))
         self.until(lambda: self.keys.calls.count(('grab', 64, Q)) == 2)
         self.assertEqual(self.k.held, '<Super>q')
+        self.keys.send((hotkey.MAPPING, hotkey.BUTTONS))  # the mouse is none of its business
+        self.until(self.keys.line.empty)
+        self.assertEqual(self.keys.calls.count(('grab', 64, Q)), 2)
+
+    def test_another_layout_in_the_middle_of_a_sentence_waits_for_its_end(self):
+        self.listen()
+        self.keys.held = {Q}
+        self.keys.send((hotkey.PRESS, Q), (hotkey.MAPPING, 0))
+        self.assertEqual(self.next(), 'press')
+        self.until(lambda: self.k.moved)
+        self.keys.held = set()
+        self.keys.send((hotkey.RELEASE, Q))
+        self.assertEqual(self.next(), 'release')
+        self.until(lambda: self.keys.calls.count(('grab', 64, Q)) == 2)
 
     def test_the_x_server_gone_ends_it_without_a_noise(self):
         self.listen()
@@ -197,6 +211,16 @@ class TestOnAnXServer(unittest.TestCase):
         self.listen('<Super>q')
         self.keys('key', 'Num_Lock', 'keydown', 'super', 'keydown', 'q', 'key', 'Escape', 'keyup', 'q', 'keyup', 'super')
         self.assertEqual([self.got.get(timeout=5), self.got.get(timeout=5)], ['press', 'cancel'])
+
+    def test_a_changed_keyboard_does_not_cut_the_sentence_off(self):
+        k = self.listen('<Super>q')
+        self.keys('keydown', 'super', 'keydown', 'q')
+        self.assertEqual(self.got.get(timeout=5), 'press')
+        self.keys('key', 'U017C')  # xdotool gives a spare key a new meaning for it
+        self.keys('keyup', 'q', 'keyup', 'super')
+        self.assertEqual(self.got.get(timeout=5), 'release')
+        self.assertTrue(self.got.empty())
+        self.assertIsNone(k.error)
 
     def test_two_want_the_same_key(self):
         first = self.listen('<Super>q')
