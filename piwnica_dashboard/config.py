@@ -47,6 +47,7 @@ DEFAULTS = {
                  'claude': 'claude', 'agy': 'auto', 'triage_model': 'claude-sonnet-5-6', 'triage_daily': 10,
                  'slots': ['teraz', '20:00', 'jutro 9:00'], 'models': {}, 'limit_gate': 90, 'late_minutes': 20,
                  'quiet_hours': [23, 8], 'in_games': False, 'in_media': False, 'morning': 9, 'ask_every': 90, 'ask_timeout_min': 10,
+                 'queue_wait_min': 20,
                  'propose_every_h': 3, 'skip_task_h': 24, 'context': True,
                  'rhythm': True, 'rhythm_morning': [8, 12], 'rhythm_evening': [20, 23],
                  'talk': True, 'persona_file': '', 'talk_model': 'claude-sonnet-5-6', 'talk_fallback': 'claude-haiku-5-5',
@@ -345,6 +346,9 @@ ask_every = 90
 ask_timeout_min = 10
 # Hours between two task proposals.
 propose_every_h = 3
+# She tells when a CI job has waited this many minutes for a runner (any repository on [builds] forgejo_url), and
+# when no runner that is up can take one; once per jam. 0 = never.
+queue_wait_min = 20
 # What you are doing now: questions about the project whose T3 Code thread you opened last (half an hour) come
 # first, and a short sentence says what she noticed (a game, that project, threads at work, the program in
 # front -- its name only, never the window title).
@@ -423,7 +427,7 @@ voice_volume = 0.8
 voice_rate = 24000
 # Her own questions in the bubble too, each once and only while somebody is at the computer (mouse or keyboard in the
 # last two minutes); reminders always. true = all (short spoken form for project/task alerts), false = only answers,
-# or a list of kinds to read aloud, e.g. ["remind", "t3", "due", "task", "start", "daily", "note"]. Picked up live.
+# or a list of kinds to read aloud, e.g. ["remind", "t3", "due", "task", "start", "daily", "queue", "note"]. Picked up live.
 voice_asks = true
 # Another speaker: a command that plays raw 16-bit mono PCM from stdin, with {rate} and {volume} (0..100) filled in.
 # When it ends with an error (the speaker is off) the sentence comes from this computer; tried again after a minute.

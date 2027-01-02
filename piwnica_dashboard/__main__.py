@@ -290,6 +290,7 @@ def cmd_claude(cfg, as_json=False):
 
 def cmd_builds(cfg, as_json=False):
     import json
+    import time
     from .collect.builds import BuildsCollector
 
     bu = cfg.get('builds', {})
@@ -318,6 +319,16 @@ def cmd_builds(cfg, as_json=False):
         q = f' (+{it["queued_runs"]} queued)' if it.get('queued_runs') else ''
         print(f'  {it["status"].upper():<9} {it["name"]:<22} {it.get("version") or "?":<10} '
               f'{wf}{job}{dur}{q}'.rstrip())
+    queue = data.get('queue')
+    if queue is None:
+        print('CI queue: unavailable (the token may not list it)')
+        return 0
+    waiting = sum(1 for q in queue if q['status'] == 'waiting')
+    print(f'CI queue, all repositories: {len(queue) - waiting} running, {waiting} waiting')
+    for q in queue:
+        needs = f'  {"NO RUNNER: " if q["stuck"] else ""}{"+".join(q["runs_on"])}' if q['status'] == 'waiting' else ''
+        print(f'  {q["status"].upper():<9} {q["repo"]:<22} {q["job"]:<16} {max(0, time.time() - q["since"]) / 60:>5.0f}m  '
+              f'#{q["run"]} {q["ref"]}{needs}'.rstrip())
     return 0
 
 

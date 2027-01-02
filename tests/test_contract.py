@@ -46,7 +46,7 @@ def code_routes():
         tree = ast.parse(path.read_text(encoding='utf-8'))
         for text in literals(tree):
             found.update(normalized(m) for m in ROUTE.findall(text))
-            if text.endswith('actions/runners'):  # builds.py joins these onto /api/v1/
+            if text.endswith(('actions/runners', 'actions/runners/jobs')):  # builds.py joins these onto /api/v1/
                 found.add(f'/api/v1/{text}')
         # vikunja.py: self._get('/tasks…', …) is joined onto /api/v1
         for n in ast.walk(tree):

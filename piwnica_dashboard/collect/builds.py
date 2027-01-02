@@ -1,5 +1,6 @@
 """Forgejo Actions CI builds: monitor build progress, status, and versions
-for long-running builds (afterlife, luneta, companion_app).
+for long-running builds (afterlife, luneta, companion_app), and the whole queue: what runs and what
+waits for a runner in every repository.
 """
 import os
 import re
@@ -18,15 +19,27 @@ DISPLAY_NAMES = {
 # Runner names as registered in Forgejo -> what the panel shows.
 RUNNER_NAMES = {'lxc-runner': 'proxmox'}
 ONLINE = ('active', 'idle')
+NEW_RUNS = 12  # runs looked up in one round: a long queue fills in over a few of them
+RUN_PATH = re.compile(r'/([^/]+/[^/]+)/actions/runs/(\d+)')
+
+
+def _online(doc):
+    rows = doc if isinstance(doc, list) else (doc or {}).get('runners') or []
+    return [r for r in rows if isinstance(r, dict) and r.get('status') in ONLINE]
 
 
 def online_runners(doc):
     """Runners that are up right now (Forgejo status active/idle), busy ones first; offline ones are dropped."""
-    rows = doc if isinstance(doc, list) else (doc or {}).get('runners') or []
-    out = [{'name': RUNNER_NAMES.get(r.get('name'), r.get('name') or '?'), 'status': r['status']}
-           for r in rows if isinstance(r, dict) and r.get('status') in ONLINE]
+    out = [{'name': RUNNER_NAMES.get(r.get('name'), r.get('name') or '?'), 'status': r['status']} for r in _online(doc)]
     out.sort(key=lambda r: (r['status'] != 'active', r['name']))
     return out
+
+
+def takes(runner, job):
+    """Can this runner take the job: it has every label the job asks for and is not kept for somebody else's repository."""
+    labels = {str(x).split(':')[0] for x in runner.get('labels') or ()}
+    return (set(job.get('runs_on') or ()) <= labels
+            and all(not runner.get(k) or runner[k] == job.get(k) for k in ('owner_id', 'repo_id')))
 
 
 def iso(s):
@@ -69,6 +82,8 @@ class BuildsCollector:
         self.repos = repos if repos is not None else ['afterlife', 'luneta', 'companion_app']
         self.fetch = fetch
         self.clock = clock
+        self.runs = {}  # run id -> what the queue shows of it (branch, times); only the runs in the queue now
+        self.seen = {}  # (job, attempt, status) -> since when
         self.poller = Poller(self.fetch_builds, interval, background, clock)
 
     def _fetch_repo_build(self, repo_key, headers, now):
@@ -230,17 +245,76 @@ class BuildsCollector:
                     'commit_sha': '',
                 })
         active = sum(1 for it in items if it.get('status') in ('running', 'waiting'))
-        return {'items': items, 'total': len(items), 'active': active, 'runners': self._fetch_runners(headers)}
+        runners, every = self._fetch_runners(headers)
+        return {'items': items, 'total': len(items), 'active': active,
+                'runners': None if runners is None else online_runners(runners),
+                'queue': self._fetch_queue(headers, now, runners if every else None)}
 
     def _fetch_runners(self, headers):
-        """Online runners, or None when the token may not list them (the panel then skips the line)."""
+        """(Forgejo's list of runners, is it all of them). The list is None when the token may not see it (the panel
+        then skips the line)."""
         # Global runners need the admin endpoint; the user one covers a non-admin token.
         for path in ('admin/actions/runners', 'user/actions/runners'):
             try:
-                return online_runners(self.fetch(f'{self.base}/api/v1/{path}', headers, timeout=8))
+                return self.fetch(f'{self.base}/api/v1/{path}', headers, timeout=8), path.startswith('admin')
             except Exception:  # noqa: BLE001
                 continue
-        return None
+        return None, False
+
+    def _fetch_queue(self, headers, now, runners):
+        """Jobs running and waiting for a runner in all repositories: the running ones first, then the longest waiting.
+        None when it cannot be read. `runners`: Forgejo's list when it is complete; only then is it known that
+        no runner can take a job."""
+        for path in ('admin/actions/runners/jobs', 'user/actions/runners/jobs'):
+            try:
+                doc = self.fetch(f'{self.base}/api/v1/{path}', headers, timeout=8)
+                break
+            except Exception:  # noqa: BLE001
+                continue
+        else:
+            return None
+        if doc is not None and not isinstance(doc, list):
+            return None
+        jobs = [j for j in doc or () if isinstance(j, dict) and isinstance(j.get('id'), int)
+                and j.get('status') in ('running', 'waiting')]
+        fresh, seen, out = set(), {}, []
+        for j in sorted(jobs, key=lambda j: j['id']):
+            m = RUN_PATH.search(j.get('html_url') or '')
+            full, number = (m[1], int(m[2])) if m else ('', None)
+            rid, waiting = j.get('run_id'), j['status'] == 'waiting'
+            if rid not in self.runs and full and len(fresh) < NEW_RUNS:
+                fresh.add(rid)
+                try:
+                    r = self.fetch(f'{self.base}/api/v1/repos/{full}/actions/runs/{rid}', headers, timeout=8)
+                    self.runs[rid] = {'ref': r.get('prettyref') or '',
+                                      **{k: iso(r.get(k)) for k in ('created', 'started', 'updated')}}
+                except Exception:  # noqa: BLE001 -- the job is listed without them, asked again next time
+                    pass
+            run = self.runs.get(rid) or {}
+            # Forgejo keeps no time for a single job. One that waits from the start of its run has the run's; one
+            # that had to wait for others (or is run again) waits since the run last moved, or since it was seen here.
+            first = waiting and not j.get('needs') and (j.get('attempt') or 1) == 1
+            key = (j['id'], j.get('attempt'), j['status'])
+            since = self.seen.get(key)
+            if since is None:
+                known = (run.get('started') if not waiting and not j.get('needs') else None) or run.get('updated')
+                since = min(now, known) if rid in fresh and known else now
+            seen[key] = since
+            if first and run.get('created'):
+                since = min(since, run['created'])
+            link = (j.get('html_url') or '')[:m.end()] if m else ''
+            out.append({
+                'id': j['id'], 'repo': full.split('/')[-1] or '?', 'full_name': full, 'run': number,
+                'job': j.get('name') or '?', 'status': j['status'], 'ref': run.get('ref') or '', 'since': since,
+                'runs_on': [str(x) for x in j.get('runs_on') or ()],
+                # None = not known, True = no runner that is up can take it
+                'stuck': None if runners is None or not waiting else not any(takes(r, j) for r in _online(runners)),
+                'link': link if link.startswith(f'{self.base}/') else None,
+            })
+        self.seen = seen
+        self.runs = {k: v for k, v in self.runs.items() if k in {j.get('run_id') for j in jobs}}
+        out.sort(key=lambda q: (q['status'] != 'running', q['since'], q['id']))
+        return out
 
     def sample(self):
         if self.token is None:

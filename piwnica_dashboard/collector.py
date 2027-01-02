@@ -333,5 +333,13 @@ class DemoCollector:
                      'queued_runs': 0, 'age': 3600.0, 'commit_title': 'ci: setup-android tylko platform-tools',
                      'commit_sha': '41f82b09'},
                 ],
+                'queue': [dict({'id': i, 'full_name': f'ariku/{repo}', 'run': 100 + i, 'since': time.time() - wait,
+                                'link': None, 'stuck': False, 'status': 'waiting', 'runs_on': ['ubuntu-latest']},
+                               repo=repo, job=job, ref=ref, **more)
+                          for i, (repo, job, ref, wait, more) in enumerate((
+                              ('luneta', 'test', 'v0.13.0', 580, {'status': 'running'}),
+                              ('afterlife', 'build', 'main', 2760, {}),
+                              ('afterlife', 'deploy-prod', 'v1.0.0', 1500, {'runs_on': ['deploy'], 'stuck': True}),
+                              ('companion_app', 'secrets-scan', '#32', 240, {})))],
             },
         }

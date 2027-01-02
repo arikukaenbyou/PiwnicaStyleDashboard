@@ -110,6 +110,10 @@ and **keeps off the character on your wallpaper** (holdout mask).
 - **Builds panel (Forgejo Actions)** — monitors long-running CI/CD builds on Forgejo (`git.ariku.pl`),
   specifically projects like `afterlife`, `luneta` and `companion_app` (Android). It shows their current progress
   (running stage, elapsed time, progress bar with sweeping beam animation, queued jobs) and detected versions/tags.
+  While anything runs or waits for a runner in **any** repository, the panel lists that queue instead: the running
+  jobs, then the longest waiting, each with its branch or pull request, the runner label it needs and its time
+  (red: no runner that is up can take it); the last builds stay below as far as there is room. The whole
+  queue and the runners need an administrator's token, another one sees its own repositories.
   Uses a Forgejo personal access token (`~/.config/piwnica-dashboard/forgejo.token`, chmod 600) and polls every 30 s:
 
   ```toml
@@ -121,7 +125,7 @@ and **keeps off the character on your wallpaper** (holdout mask).
   interval = 30
   ```
 
-  `piwnica-dashboard builds` prints current CI build progress and versions in the terminal (`--json` for raw output).
+  `piwnica-dashboard builds` prints current CI build progress, versions and the queue in the terminal (`--json` for raw output).
 - **Holdout**: give it a PNG mask (alpha = character) and neither the animation, the tint nor the panels
   touch that area; the panels are placed in the free space around the character, or skipped if there is none.
 - **Cheap**: only changed areas are repainted (~30 fps), rendered client-side so the X server only copies
@@ -258,6 +262,8 @@ none in `quiet_hours`; one left unanswered for 10 minutes steps aside for an hou
   browser when no app is registered for `t3code://` links.
 - **Vikunja due dates** that are near (`due_days`) or past. Needs `vikunja_url` and an API token in `token_file`;
   asking writes nothing to Vikunja.
+- **A jam in the CI queue** (the builds panel's Forgejo): a job has waited `queue_wait_min` minutes (20; 0 = off) for a
+  runner, or no runner that is up can take it. Once per jam; *Otwórz* opens the run (`queue` in `voice_asks`).
 - **Which task to hand to an agent, when, and on which model.** A task whose description says `Kto bierze: sesja
   w repo <repo> (<host>)`, for a git repo in `repos_dir` on this host and not taken yet, is judged once by a short
   `claude -p` call on Sonnet (no tools, no MCP, no settings): is it ready for an agent, and does it need Opus? You
