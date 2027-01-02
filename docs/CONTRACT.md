@@ -40,6 +40,9 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `GET /api/v1/repos/{full}/contents/{path}` | Forgejo | jak wyżej | 5 s | tylko gdy nie ma wersji z tagu ani z tytułu |
 | `GET /api/v1/admin/actions/runners` | Forgejo | jak wyżej (token administratora) | 8 s | jak wyżej |
 | `GET /api/v1/user/actions/runners` | Forgejo | jak wyżej | 8 s | gdy trasa administratora odmówi |
+| `GET /api/v1/admin/actions/runners/jobs` | Forgejo | jak wyżej (token administratora) | 8 s | jak wyżej |
+| `GET /api/v1/user/actions/runners/jobs` | Forgejo | jak wyżej | 8 s | gdy trasa administratora odmówi |
+| `GET /api/v1/repos/{full}/actions/runs/{id}` | Forgejo | jak wyżej | 8 s | raz na przebieg, który wszedł do kolejki; najwyżej 12 na odczyt |
 | `GET /api/oauth/usage` | Anthropic (nieudokumentowane) | token OAuth Claude Code z `[claude] credentials`, tylko odczyt | 10 s | `[claude] interval`, 60 s; po HTTP 429 do 900 s |
 
 Adres ariku.pl to `[afterlife] base_url`, Vikunji `[wise_one] vikunja_url` (puste = wyłączone), Home
@@ -445,6 +448,13 @@ Kod: `collect/builds.py`, panel „builds”. Czytane: `workflow_runs[]` (`id`, 
 `contents.content` (base64 z `package.json` albo `build.gradle.kts`), runnery `[]` albo `runners[]`
 (`name`, `status`: `active`/`idle`). Brak przebiegów: „no runs”; błąd repo: wiersz ze statusem `error`; brak prawa
 do listy runnerów: linia runnerów znika.
+
+Kolejka (pole `queue`, wszystkie repo): zadania `[]` (`id`, `run_id`, `attempt`, `name`, `status`: `running`/`waiting`,
+`needs`, `runs_on`, `owner_id`, `repo_id`, `html_url`), przebieg (`prettyref`, `created`, `started`, `updated`), runnery
+także `labels`, `owner_id`, `repo_id`. Forgejo nie podaje czasu pojedynczego zadania: bez `needs` liczy się `created`
+przebiegu, po innych zadaniach i po ponowieniu `updated` przebiegu z pierwszego odczytu albo chwila, gdy dashboard je
+zobaczył. `null` (albo brak listy) = pusta kolejka; błąd = `queue: null` i dotychczasowy widok. „Brak runnera” tylko
+z pełnej listy administratora. Odnośnik spoza `[builds] forgejo_url` jest pomijany.
 
 ## Claude (Anthropic)
 

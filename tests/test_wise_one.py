@@ -118,6 +118,70 @@ class TestWiseOne(unittest.TestCase):
     def later(self, seconds):
         self.clock.t += seconds
 
+    # -- the CI queue
+    def ci(self, *waits, **more):
+        """Panels with a job waiting for each of these minutes."""
+        return {'builds': dict({'error': None, 'age': 3.0, 'queue': [
+            dict({'id': i, 'repo': 'gra', 'job': 'test', 'ref': 'main', 'status': 'waiting', 'since': self.clock.t - m * 60,
+                  'runs_on': ['deploy'], 'stuck': False, 'link': 'https://git.example/r/1'}, **more)
+            for i, m in enumerate(sorted(waits, reverse=True))]})}
+
+    def test_a_jam_in_the_ci_queue_is_told_once(self):
+        w = self.make()
+        w.feed(panels=self.ci(19, 3))
+        self.assertIsNone(w.step())
+        w.feed(panels=self.ci(21, 5))
+        q = w.step()
+        self.assertEqual((q['kind'], q['head']), ('queue', 'Zator w Forgejo'))
+        self.assertIn('czekają 2 zadania. Najdłużej gra „test” (main): 21 min.', q['text'])
+        self.assertEqual(w.answer(q['id'], 'open'), [('open', 'https://git.example/r/1')])
+        self.later(600)
+        w.feed(panels=self.ci(15))  # the first one went, the next is not far from the limit: the same jam
+        self.assertIsNone(w.step())
+        w.feed(panels=self.ci(25))
+        self.assertIsNone(w.step())
+        w = self.make()  # also after a restart
+        w.feed(panels=self.ci(25))
+        self.assertIsNone(w.step())
+        w.feed(panels=self.ci(2))  # over
+        w.step()
+        self.later(3600)
+        w.feed(panels=self.ci(30))
+        self.assertEqual(w.step()['kind'], 'queue')
+
+    def test_the_jam_question_goes_when_the_queue_moves(self):
+        w = self.make()
+        w.feed(panels=self.ci(40))
+        self.assertEqual(w.step()['kind'], 'queue')
+        w.feed(panels={'builds': {'error': 'OSError', 'queue': [], 'age': 3.0}})  # Forgejo away: nothing is known
+        self.assertEqual(w.step()['kind'], 'queue')
+        w.feed(panels=self.ci())
+        self.assertIsNone(w.step())
+
+    def test_old_or_unreadable_queue_raises_nothing(self):
+        for more in ({'age': 900.0}, {'error': 'OSError'}, {'queue': None}):
+            w = self.make()
+            p = self.ci(60)
+            p['builds'].update(more)
+            w.feed(panels=p)
+            self.assertIsNone(w.step(), more)
+        w = self.make(queue_wait_min=0)
+        w.feed(panels=self.ci(60, stuck=True))
+        self.assertIsNone(w.step())
+
+    def test_no_runner_for_a_job_is_told_before_the_limit(self):
+        w = self.make()
+        w.feed(panels=self.ci(2, stuck=True))  # a runner may be restarting
+        self.assertIsNone(w.step())
+        w.feed(panels=self.ci(6, stuck=True))
+        q = w.step()
+        self.assertEqual(q['head'], 'Brak runnera')
+        self.assertIn('runner „deploy”', q['text'])
+        w.answer(q['id'], 'later')
+        self.later(3601)
+        w.feed(panels=self.ci(7, stuck=True))
+        self.assertEqual(w.step()['head'], 'Brak runnera')
+
     def test_t3_question_open_and_it_stays_answered_for_that_run(self):
         w = self.make()
         w.feed(t3={'items': [t3_item()]})

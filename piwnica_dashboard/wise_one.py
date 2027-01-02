@@ -1,5 +1,5 @@
-"""Wise One asks: what waits for the owner in T3 Code, which Vikunja due dates are near or past, and which
-task to hand to an agent, when and on which model (Sonnet by default, Opus for a hard one).
+"""Wise One asks: what waits for the owner in T3 Code, which Vikunja due dates are near or past, a jam in
+the CI queue, and which task to hand to an agent, when and on which model (Sonnet by default, Opus for a hard one).
 
 Pure logic, no GTK: app.py feeds it the collectors' results (collect/t3code.py, collect/vikunja.py, the
 Claude limits) and shows the question step() returns in the character's speech bubble (mascot.py);
@@ -53,6 +53,7 @@ T3_SAY = {  # short spoken form: only the project and what kind of question, wit
     'finished': 'Projekt {project}: wątek skończył pracę.',
 }
 MAX_REMINDERS = 100
+QUEUE_OLD, NO_RUNNER = 300, 300  # s: older than this the CI queue proves nothing; a runner may be away this long (a restart)
 CHANGED_FOR = 1500  # s: longer than it takes the list of open tasks to come round again
 UNDO = {'find_phone': 'Ucisz'}
 DOING = {'light': 'Przełączam światło…', 'task': 'Dodaję do Vikunji…', 'genesis_note': 'Zapisuję w Genesis…', 'find_phone': 'Dzwonię…'}
@@ -290,7 +291,7 @@ class WiseOne:
     # -- state ---------------------------------------------------------------------------------
     def _blank(self):
         return {'quiet': {}, 'triage': {}, 'triage_day': ['', 0], 'scheduled': [], 'launched': [], 'notes': [],
-                'reminders': [], 'rhythm': {}, 'last_answer': 0.0, 'last_propose': 0.0}
+                'reminders': [], 'rhythm': {}, 'jam': {}, 'last_answer': 0.0, 'last_propose': 0.0}
 
     def _load(self):
         st = self._blank()
@@ -433,6 +434,56 @@ class WiseOne:
                                f'Miałam odpalić {named(s)} ({label}) {fmt_when(s["at"], now)}. Teraz?',
                                [('go', 'Odpal'), ('tomorrow', 'Jutro'), ('cancel', 'Anuluj')], task=s['id'],
                                say=f'Projekt {proj}: spóźniony start, odpalić teraz?')
+        return None
+
+    def _queue(self, now):
+        """The CI jobs waiting for a runner, longest first, or None while that is not known."""
+        b = (self.panels or {}).get('builds') or {}
+        if not isinstance(b.get('queue'), list) or b.get('error') or not 0 <= (b.get('age') or 0) < QUEUE_OLD:
+            return None
+        return [q for q in b['queue'] if q['status'] == 'waiting']
+
+    def _watch_queue(self, now):
+        """Keeps when the jam in the CI queue began ({'slow', 'stuck'} -> time), so that it is told of once. A slow one
+        is over when nothing has waited half as long any more: with one job after another just over the limit it
+        is still the same jam."""
+        jobs, limit = self._queue(now), float(self.sec.get('queue_wait_min', 20)) * 60
+        if jobs is None:
+            return
+        jam, longest = dict(self.st['jam']), max((now - q['since'] for q in jobs), default=0)
+        for what, on, off in (('slow', longest >= limit, longest < limit / 2),
+                              ('stuck', any(q.get('stuck') and now - q['since'] >= NO_RUNNER for q in jobs),
+                               not any(q.get('stuck') for q in jobs))):
+            if off or limit <= 0:
+                jam.pop(what, None)
+            elif on:
+                jam.setdefault(what, now)
+        if jam != self.st['jam']:
+            self.st['jam'] = jam
+            self.save()
+
+    def _queue_question(self, now):
+        jobs = self._queue(now)
+        for what in ('stuck', 'slow') if jobs else ():
+            sig, key = self.st['jam'].get(what), f'queue:{what}'
+            if sig is None or self.quiet(key, sig, now):
+                continue
+            q = next((q for q in jobs if what == 'slow' or q.get('stuck')), None)
+            if q is None:
+                continue
+            name = f'{q["repo"]} „{q["job"]}”' + (f' ({q["ref"]})' if q.get('ref') else '')
+            mins = int((now - q['since']) // 60)
+            if what == 'stuck':
+                head = 'Brak runnera'
+                text = f'{name} czeka na runner „{"+".join(q["runs_on"])}”, a żaden działający go nie weźmie.'
+                say = f'Projekt {q["repo"]}: zadanie w Forgejo nie ma runnera.'
+            else:
+                head = 'Zator w Forgejo'
+                text = (f'W kolejce {rhythm._form(len(jobs), "czeka", "czekają", "czeka")} '
+                        f'{rhythm._plural(len(jobs), "zadanie", "zadania", "zadań")}. Najdłużej {name}: {mins} min.')
+                say = f'Zator w Forgejo: najdłużej czeka {q["repo"]}, {rhythm._plural(mins, "minutę", "minuty", "minut")}.'
+            return self._q(key, sig, 'queue', head, text, ([('open', 'Otwórz')] if q.get('link') else []) + [
+                ('later', 'Za godzinę'), ('skip', 'Pomiń')], link=q.get('link'), say=say, what=what)
         return None
 
     def _reminder(self, now):
@@ -647,6 +698,8 @@ class WiseOne:
             return any(m['id'] == q['remind'] and m['at'] == q['sig'] for m in self.st['reminders'])
         if q['kind'] == 'due':
             return any(d['id'] == q.get('task') for d in (self.vik or {}).get('due') or ())
+        if q['kind'] == 'queue':
+            return self.st['jam'].get(q['what']) == q['sig']
         if q['kind'] == 'start':
             return any(s['id'] == q.get('task') and not s.get('go') for s in self.st['scheduled'])
         if q['kind'] == 'task':  # taken by a session meanwhile, or closed (a failed poll changes nothing)
@@ -686,6 +739,7 @@ class WiseOne:
         with self.lock:
             self.reload_if_changed()
             self._start_due(now)
+            self._watch_queue(now)
             q = self.current
             if q is not None:
                 if q['kind'] == 'talk':
@@ -709,8 +763,8 @@ class WiseOne:
                 return None
             if now - self.st['last_answer'] < float(self.sec.get('ask_every', 90)):
                 return None
-            for make in (self._note_question, self._launch_question, self._rhythm_question, self._t3_question,
-                         self._due_question, self._propose_question):
+            for make in (self._note_question, self._launch_question, self._queue_question, self._rhythm_question,
+                         self._t3_question, self._due_question, self._propose_question):
                 q = make(now)
                 if q is not None:
                     self.current, self.shown_at = self._in_context(q), now
@@ -1458,7 +1512,7 @@ class WiseOne:
                     n['seen'] = True
             return [('open', q['link'])] if choice == 'open' and q.get('link') else []
         if choice == 'open':
-            self.hush(key, sig, FOREVER if kind == 't3' else now + 6 * 3600)
+            self.hush(key, sig, FOREVER if kind in ('t3', 'queue') else now + 6 * 3600)
             return [('open', q['link'])] if q.get('link') else []
         if choice == 'later':
             self.hush(key, sig, now + 3600, put_off=True)
@@ -1468,7 +1522,7 @@ class WiseOne:
             else:
                 self.hush(key, sig, tomorrow, put_off=True)
         elif choice == 'skip':
-            self.hush(key, sig, FOREVER if kind in ('t3', 'due') else now + float(self.sec.get('skip_task_h', 24)) * 3600,
+            self.hush(key, sig, FOREVER if kind in ('t3', 'due', 'queue') else now + float(self.sec.get('skip_task_h', 24)) * 3600,
                       put_off=True)
             if kind == 'task':
                 self.st['last_propose'] = now

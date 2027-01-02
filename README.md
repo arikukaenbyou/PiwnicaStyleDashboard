@@ -110,6 +110,10 @@ and **keeps off the character on your wallpaper** (holdout mask).
 - **Builds panel (Forgejo Actions)** — monitors long-running CI/CD builds on Forgejo (`git.ariku.pl`),
   specifically projects like `afterlife`, `luneta` and `companion_app` (Android). It shows their current progress
   (running stage, elapsed time, progress bar with sweeping beam animation, queued jobs) and detected versions/tags.
+  While anything runs or waits for a runner in **any** repository, the panel lists that queue instead: the running
+  jobs, then the longest waiting, each with its branch or pull request, the runner label it needs and its time
+  (red: no runner that is up can take it); the last builds stay below as far as there is room. The whole
+  queue and the runners need an administrator's token, another one sees its own repositories.
   Uses a Forgejo personal access token (`~/.config/piwnica-dashboard/forgejo.token`, chmod 600) and polls every 30 s:
 
   ```toml
@@ -121,7 +125,7 @@ and **keeps off the character on your wallpaper** (holdout mask).
   interval = 30
   ```
 
-  `piwnica-dashboard builds` prints current CI build progress and versions in the terminal (`--json` for raw output).
+  `piwnica-dashboard builds` prints current CI build progress, versions and the queue in the terminal (`--json` for raw output).
 - **Holdout**: give it a PNG mask (alpha = character) and neither the animation, the tint nor the panels
   touch that area; the panels are placed in the free space around the character, or skipped if there is none.
 - **Cheap**: only changed areas are repainted (~30 fps), rendered client-side so the X server only copies
@@ -258,6 +262,8 @@ none in `quiet_hours`; one left unanswered for 10 minutes steps aside for an hou
   browser when no app is registered for `t3code://` links.
 - **Vikunja due dates** that are near (`due_days`) or past. Needs `vikunja_url` and an API token in `token_file`;
   asking writes nothing to Vikunja.
+- **A jam in the CI queue** (the builds panel's Forgejo): a job has waited `queue_wait_min` minutes (20; 0 = off) for a
+  runner, or no runner that is up can take it. Once per jam; *Otwórz* opens the run.
 - **Which task to hand to an agent, when, and on which model.** A task whose description says `Kto bierze: sesja
   w repo <repo> (<host>)`, for a git repo in `repos_dir` on this host and not taken yet, is judged once by a short
   `claude -p` call on Sonnet (no tools, no MCP, no settings): is it ready for an agent, and does it need Opus? You
@@ -338,7 +344,7 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   with OpenAI's `POST /v1/audio/speech` (streamed PCM, or a WAV), over http or on a Unix socket. It gets the words of
   her answers, so keep it local. With `voice_command` the dashboard starts the server when you write to her and stops
   it after `voice_idle_min` minutes without a word, so the graphics card is free in between. An answer is read
-  sentence by sentence, each while the rest of it is being made; a click on the bubble or your next sentence stops her. Her own questions are read too (`voice_asks` — `true`, `false`, or a list of kinds like `["remind", "t3", "due", "task", "start", "daily"]`, picked up live without a restart), each once
+  sentence by sentence, each while the rest of it is being made; a click on the bubble or your next sentence stops her. Her own questions are read too (`voice_asks` — `true`, `false`, or a list of kinds like `["remind", "t3", "due", "task", "start", "daily", "queue"]`, picked up live without a restart), each once
   and only while somebody is at the computer, using a short spoken form (for T3 threads, just the project name and question type, without active window names). `voice_player` sends the sound to another speaker, over ssh for
   example. She is silent in `quiet_hours`, during
   a game and over anything fullscreen, and `voice = false` silences her at once, without a restart. No voice and no
@@ -511,7 +517,7 @@ kliknięcia i omija postać na tapecie (maska holdout).
 - **Głos (`voice`, `voice_url`, `voice_command`):** czyta jej odpowiedzi na głos przez serwer mowy na tym komputerze
   (`POST /v1/audio/speech`, strumień PCM albo WAV; http albo gniazdo `unix:/ścieżka`). Dashboard sam go odpala, gdy do niej piszesz,
   i zatrzymuje po `voice_idle_min` minutach ciszy oraz przy starcie gry. Klik w dymek albo następne zdanie przerywa
-  czytanie. Czyta też swoje pytania (`voice_asks`: `true`, `false` albo lista kategorii np. `["remind", "t3", "due", "task", "start", "daily"]`, odczytywana na żywo bez restartu), każde raz i tylko, gdy ktoś siedzi przy komputerze, w krótkiej wersji głosowej (przy wątkach T3 sam projekt i rodzaj pytania, bez nazwy aktywnego okna).
+  czytanie. Czyta też swoje pytania (`voice_asks`: `true`, `false` albo lista kategorii np. `["remind", "t3", "due", "task", "start", "daily", "queue"]`, odczytywana na żywo bez restartu), każde raz i tylko, gdy ktoś siedzi przy komputerze, w krótkiej wersji głosowej (przy wątkach T3 sam projekt i rodzaj pytania, bez nazwy aktywnego okna).
   `voice_player` wysyła dźwięk na inny głośnik, np. przez ssh. Milczy w `quiet_hours`, w grze i przy pełnym ekranie; `voice = false` ucisza ją od razu, bez restartu.
   Głosu ani modelu nie ma w repo.
 - **Mikrofon (`mic`, `mic_key`, `mic_source`, `mic_silence`):** przytrzymujesz Super+Q, mówisz i puszczasz, a zdanie trafia do

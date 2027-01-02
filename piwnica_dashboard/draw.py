@@ -34,6 +34,9 @@ def fmt_uptime(s):
     return f'{d}d {h}h' if d else f'{h}h {m}m'
 
 
+QUEUE_ROW = 15  # px of a job in the builds panel
+
+
 def fmt_eta(s):
     if s is None:
         return '--:--'
@@ -983,11 +986,33 @@ class Dashboard:
         elif s:
             self.text(cr, x + 12, y + h - 14, '⚠ gpu-softstart off: no clock cap (reset risk)', 11, DANGER)
 
+    def draw_queue_row(self, cr, x, y, w, q, now):
+        """One job of the CI queue: what and where, the branch, the runner it waits for and for how long."""
+        run, stuck = q['status'] == 'running', q.get('stuck')
+        col = ACCENT if run else DANGER if stuck else WARN
+        right = fmt_eta(max(0, now - q['since']))
+        self.text(cr, x + w, y, right, 10, col, bold=True, align='right')
+        end = x + w - cr.text_extents(right).x_advance - 8
+        if not run:
+            label = ('no runner: ' if stuck else '') + '+'.join(q.get('runs_on') or ())
+            label = self.fit(cr, label, 9, w * 0.34)
+            self.text(cr, end, y, label, 9, DANGER if stuck else DIM, align='right')
+            end -= cr.text_extents(label).x_advance + 8
+        name = self.fit(cr, f'{"●" if run else "○"} {q["repo"]}', 10, w * 0.4)
+        self.text(cr, x, y, name, 10, TEXT, bold=True)
+        left = x + cr.text_extents(name).x_advance + 6
+        what = ' · '.join(filter(None, [q['job'], q.get('ref')]))
+        if end - left > 20:
+            self.text(cr, left, y, self.fit(cr, what, 9, end - left), 9, MUTED)
+
     def draw_builds(self, cr, rect, d):
         b = d.get('builds') or {}
         x, y, w, h = rect
         active = b.get('active', 0)
-        tally = f'{active} active' if active else 'idle'
+        queue = b.get('queue') or []
+        waiting = sum(1 for q in queue if q['status'] == 'waiting')
+        tally = (' · '.join(f'{n} {what}' for n, what in ((len(queue) - waiting, 'running'), (waiting, 'waiting')) if n)
+                 or (f'{active} active' if active else 'idle'))
         self.panel(cr, rect, f'builds · {tally}')
         if b.get('error') == 'no token':
             self.panel_error(cr, rect, [('needs a Forgejo token:', WARN),
@@ -1020,7 +1045,20 @@ class Dashboard:
                 rx += cr.text_extents(label).x_advance + 12
             yy += 16
             avail_h -= 16
-        slot_h = max(38, avail_h // len(items))
+        if queue:
+            # All that runs and waits, in every repository; the last builds below it, as far as there is room.
+            rows = max(1, int(avail_h // QUEUE_ROW))
+            shown = queue if len(queue) <= rows else queue[:rows - 1]
+            for q in shown:
+                self.draw_queue_row(cr, x + 12, yy + 10, w - 24, q, now)
+                yy += QUEUE_ROW
+            if len(shown) < len(queue):
+                self.text(cr, x + 12, yy + 10, f'+{len(queue) - len(shown)} more', 10, WARN)
+                yy += QUEUE_ROW
+            avail_h = y + h - 18 - yy - 6
+            yy += 6
+            items = [it for it in items if it.get('status') not in ('running', 'waiting')][:max(0, int(avail_h // 38))]
+        slot_h = max(38, avail_h // len(items)) if items else 0
         for it in items[:3]:
             name = it.get('name') or it.get('repo') or '?'
             ver = it.get('version') or ''
