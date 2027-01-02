@@ -1,7 +1,7 @@
 name: tests
 # push tylko dla main i tagów: gałąź robocza z PR-em dostawała dwa identyczne przebiegi (push + pull_request).
-# Selekcja w scripts/affected_tests.py uruchamia tylko dotknięte moduły testowe; pełny bieg przy zmianie
-# plików globalnych, ręcznie, co tydzień (harmonogram) lub co 5. / większe wydanie (vX.0.0, vX.{5k}.0, vX.Y.{5k}).
+# scripts/zakres-zmian.py mówi: wszystko, same zmiany (na main i przy tagu od ostatniego zielonego main) czy nic.
+# scripts/affected_tests.py zamienia listę zmian na moduły testowe. Zasady: tools/ci/README.md w repo afterlife.
 on:
   push:
     branches: [main]
@@ -25,46 +25,25 @@ jobs:
         # openssl/openssl-3 (libcrypto.so.3 należy do starego pakietu w obrazie).
         run: pacman -Syu --noconfirm --needed git nodejs python curl ca-certificates
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
       - name: Select affected tests
         id: zakres
         env:
           ZDARZENIE: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
           BAZA_PR: ${{ github.base_ref }}
-          TOKEN: ${{ github.token }}
           API: ${{ github.api_url }}
           REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
-          pelny() {
-            python scripts/affected_tests.py --env --full --ref "$REF" </dev/null | tee -a "$GITHUB_OUTPUT"
-            exit 0
-          }
-          if [ "$ZDARZENIE" = workflow_dispatch ]; then pelny; fi
-          # Merge na main, którego drzewo jest identyczne z zielonym PR-em: nic do powtórzenia.
-          if [ "$ZDARZENIE" = push ] && [ "$REF" = "refs/heads/main" ]; then
-            galaz="$(git rev-parse -q --verify 'HEAD^2' 2>/dev/null || true)"
-            if [ -n "$galaz" ] \
-               && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$galaz^{tree}")" ] \
-               && curl -fsS -m 20 -H "Authorization: token ${TOKEN:-}" "$API/repos/$REPO/commits/$galaz/statuses?limit=100" 2>/dev/null \
-                  | python3 -c 'import json,sys; s=json.load(sys.stdin); b=[x for x in s if x.get("context")=="tests / test (pull_request)" and x.get("status")!="pending"]; b.sort(key=lambda x: x.get("id",0), reverse=True); sys.exit(0 if b and b[0].get("status")=="success" else 1)' 2>/dev/null; then
-              echo "PR sprawdził to samo drzewo na zielono: pomijam powtórkę na main." >&2
-              printf 'kod=false\nfull=false\nrender=false\ntest_count=0\ntest_files=\n' | tee -a "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          zmienione=""
-          if [ "$ZDARZENIE" = pull_request ] && [ -n "$BAZA_PR" ]; then
-            git fetch -q --depth=1 origin "$BAZA_PR" || pelny
-            zmienione="$(git -c core.quotePath=false diff --no-renames --name-only FETCH_HEAD HEAD)" || pelny
-          elif [ "$ZDARZENIE" = push ] && git rev-parse -q --verify HEAD^1 >/dev/null; then
-            zmienione="$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD)" || pelny
-          else
-            pelny
-          fi
-          printf '%s\n' "$zmienione" | python scripts/affected_tests.py --env --ref "$REF" | tee -a "$GITHUB_OUTPUT"
+          set -euo pipefail
+          tryb="$(python scripts/zakres-zmian.py --kontekst 'tests / test' --lista /tmp/zmiany)"
+          case "$tryb" in
+            tryb=pelny) python scripts/affected_tests.py --env --full </dev/null | tee -a "$GITHUB_OUTPUT" ;;
+            tryb=wybor) python scripts/affected_tests.py --env </tmp/zmiany | tee -a "$GITHUB_OUTPUT" ;;
+            tryb=nic) printf 'kod=false\nfull=false\nrender=false\ntest_count=0\ntest_files=\n' | tee -a "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
       - name: Dependencies (GTK/Cairo/NumPy)
         if: steps.zakres.outputs.kod != 'false'
         run: pacman -Syu --noconfirm --needed python-numpy python-cairo python-gobject gtk3

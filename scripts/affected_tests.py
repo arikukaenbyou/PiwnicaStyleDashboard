@@ -3,25 +3,14 @@
 from __future__ import annotations
 
 import ast
-import os
 import re
 import sys
 from collections import defaultdict, deque
 from pathlib import Path
 
 DOCS_RE = re.compile(r"^((docs|\.claude)/.*|.*\.md)$")
-GLOBAL_RE = re.compile(r"^(pyproject\.toml|setup\.(py|cfg)|requirements.*\.txt|tests/fake\.py|\.github/workflows/tests\.yml|scripts/affected_tests\.py)$")
+GLOBAL_RE = re.compile(r"^(pyproject\.toml|setup\.(py|cfg)|requirements.*\.txt|tests/fake\.py|\.github/workflows/tests\.yml|scripts/(affected_tests|zakres-zmian)\.py)$")
 RENDER_MODULES = {"piwnica_dashboard.draw", "piwnica_dashboard.scene", "piwnica_dashboard.layout", "piwnica_dashboard.app", "piwnica_dashboard.__main__", "piwnica_dashboard.config", "piwnica_dashboard.mascot"}
-
-
-def is_full_release_ref(ref: str) -> bool:
-    m = re.match(r"^refs/tags/v(\d+)\.(\d+)\.(\d+)$", ref or "")
-    if not m:
-        return False
-    minor, patch = int(m.group(2)), int(m.group(3))
-    if patch == 0:
-        return minor == 0 or minor % 5 == 0
-    return patch % 5 == 0
 
 
 def mod_name(rel: str) -> str | None:
@@ -59,11 +48,10 @@ def extract_imports(src: str, current_mod: str) -> set[str]:
     return out
 
 
-def analyze(root: Path, changed: list[str], ref: str = "", force_full: bool = False) -> dict:
-    changed = sorted({c.strip().lstrip("./") for c in changed if c.strip()})
-    if force_full or is_full_release_ref(ref):
-        reason = f"pełny test wydania ({ref})" if is_full_release_ref(ref) else "wymuszony pełny przebieg"
-        return {"kod": True, "full": True, "render": True, "tests": [], "reason": reason}
+def analyze(root: Path, changed: list[str], force_full: bool = False) -> dict:
+    changed = sorted({c.strip().removeprefix("./") for c in changed if c.strip()})
+    if force_full:
+        return {"kod": True, "full": True, "render": True, "tests": [], "reason": "pełny przebieg"}
     if not changed:
         return {"kod": True, "full": True, "render": True, "tests": [], "reason": "brak listy zmienionych plików"}
     if all(DOCS_RE.match(c) for c in changed):
@@ -85,6 +73,11 @@ def analyze(root: Path, changed: list[str], ref: str = "", force_full: bool = Fa
             if m:
                 mod_to_file[m] = rel
                 file_to_mod[rel] = m
+
+    # Plik spoza grafu importów (packaging/, install.sh, skrypt, usunięty moduł) obok zmiany w kodzie też się liczy.
+    for c in changed:
+        if c not in file_to_mod and not DOCS_RE.match(c) and not c.startswith("examples/") and c != "piwnica_dashboard/mascot.html":
+            return {"kod": True, "full": True, "render": True, "tests": [], "reason": f"plik spoza grafu: {c}"}
 
     rev: dict[str, set[str]] = defaultdict(set)
     for rel, m in file_to_mod.items():
@@ -141,15 +134,11 @@ def main() -> None:
     root = Path.cwd()
     env_mode = False
     force_full = False
-    ref = os.environ.get("REF", "")
     files: list[str] = []
     i = 0
     while i < len(args):
         if args[i] == "--root" and i + 1 < len(args):
             root = Path(args[i + 1]).resolve()
-            i += 2
-        elif args[i] == "--ref" and i + 1 < len(args):
-            ref = args[i + 1]
             i += 2
         elif args[i] == "--full":
             force_full = True
@@ -163,7 +152,7 @@ def main() -> None:
     if not files and not sys.stdin.isatty():
         files = [line.strip() for line in sys.stdin if line.strip()]
 
-    res = analyze(root, files, ref=ref, force_full=force_full)
+    res = analyze(root, files, force_full=force_full)
     if env_mode:
         print(f"affected_tests: {res['reason']}", file=sys.stderr)
         print(f"kod={'true' if res['kod'] else 'false'}")
