@@ -36,7 +36,7 @@ for line in sys.stdin:
     try:
         req = json.loads(line)
         t0 = time.time()
-        segs, _ = m.transcribe(req['path'], language='pl', vad_filter=True, initial_prompt=prompt)
+        segs, _ = m.transcribe(req['path'], language='pl', vad_filter=True, initial_prompt=prompt, beam_size=1)
         text = ' '.join(s.text.strip() for s in segs).strip()
         out = {'ok': True, 'text': text, 'ms': round((time.time() - t0) * 1000)}
     except Exception as e:
@@ -169,6 +169,13 @@ class Transcriber:
                 pipe.close()
             except OSError:
                 pass
+
+    def wake(self):
+        """Loads the model for a clip that is still being recorded; the one that comes meanwhile waits for it."""
+        with self.lock:
+            if self._ensure_worker()[0] is not None:
+                self.used = self.clock()
+                self._arm_idle()
 
     def release(self):
         """Free RAM (e.g. a game has started). Called from the GTK main loop: a clip being worked on is dropped."""

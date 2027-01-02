@@ -63,6 +63,18 @@ class TestTranscriber(unittest.TestCase):
         self.assertIsNotNone(t.timer)
         self.assertIsNot(t.timer, first)
 
+    def test_loaded_while_the_owner_still_speaks_and_let_go_when_nothing_comes(self):
+        t = self.make(GOOD)
+        t.wake()
+        first = t.proc
+        self.assertTrue(t.ready)
+        self.assertIsNotNone(t.timer)
+        self.assertEqual(t.transcribe(CLIP)['text'], 'cześć')
+        self.assertIs(t.proc, first)
+        t = self.make(BROKEN)
+        t.wake()
+        self.assertIsNone(t.timer)
+
     def test_release_does_not_wait_for_a_clip(self):
         t, got = self.make(DEAF), []
         th = threading.Thread(target=lambda: got.append(t.transcribe(CLIP)))

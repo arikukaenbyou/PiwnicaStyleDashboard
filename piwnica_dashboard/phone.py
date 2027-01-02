@@ -307,9 +307,10 @@ class Phone:
         self.server, self.closed = None, threading.Event()
 
     @classmethod
-    def from_config(cls, sec, wise, panels, talker, log=print, config_path=None):
+    def from_config(cls, sec, wise, panels, talker, log=print, config_path=None, transcriber=None):
         """The phone's side of the talker of the desktop: the same memory, Genesis, and home actions (confirmed
-        with a tap via /wise-one/act), plus optional on-demand local STT. None when phone_listen is empty."""
+        with a tap via /wise-one/act), plus optional on-demand local STT (`transcriber`: the desktop microphone's,
+        so the model is loaded once). None when phone_listen is empty."""
         if not sec.get('phone_listen'):
             return None
         if listen_at(sec['phone_listen']) is None:
@@ -317,7 +318,7 @@ class Phone:
             return None
         own = talk.Talker.for_wise(sec, wise, panels, act=True, memory=talker.memory, link=talker.link,
                                    tag='phone', log=log, config_path=config_path)
-        return cls(sec, own.answer, log, config_path=config_path, wise=wise, transcriber=stt.Transcriber(sec, log=log))
+        return cls(sec, own.answer, log, config_path=config_path, wise=wise, transcriber=transcriber or stt.Transcriber(sec, log=log))
 
     def models(self):
         return [str(m) for m in self.sec.get('phone_models') or MODELS]
@@ -625,10 +626,6 @@ class Phone:
         if r.get('error'):
             raise Refused(503, 'stt_error', f'Błąd transkrypcji: {r["error"]}')
         return {'ok': True, 'text': r['text'], 'ms': r['ms']}
-
-    def release(self):
-        if self.transcriber:
-            self.transcriber.release()
 
     # -- the server --------------------------------------------------------------------------------------
 

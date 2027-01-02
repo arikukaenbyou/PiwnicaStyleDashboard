@@ -59,7 +59,8 @@ DEFAULTS = {
                  'task_project': 'Inbox',
                  'forgejo_url': '', 'forgejo_token_file': '',
                  'genesis': 'genesis', 'stt': True, 'stt_model': 'medium', 'stt_idle_min': 10, 'stt_threads': 8,
-                 'stt_python': '', 'stt_models_dir': '', 'moods': {},
+                 'stt_python': '', 'stt_models_dir': '',
+                 'mic': False, 'mic_key': '<Super>q', 'mic_source': '', 'mic_silence': 4, 'moods': {},
                  'ha_url': '', 'ha_token_file': '~/.config/piwnica-dashboard/home-assistant.token',
                  'voice': False, 'voice_url': '', 'voice_command': [], 'voice_model': 'tts', 'voice_name': '',
                  'voice_volume': 0.8, 'voice_rate': 24000,
@@ -438,8 +439,8 @@ phone_station_token_file = "~/.config/piwnica-dashboard/station.token"
 # and Gemini Neon when agy is installed).
 phone_model = ""
 phone_models = []
-# Speech recognition on this computer for the phone's recordings, for when the phone has none of its own: a Python
-# with faster-whisper (stt_python) and the directory with its models (stt_models_dir). Either one empty = off. Its
+# Speech recognition on this computer, for the microphone below and for the phone's recordings when the phone has
+# none of its own: a Python with faster-whisper (stt_python) and the directory with its models (stt_models_dir). Either one empty = off. Its
 # process ends after stt_idle_min minutes without a recording and when a game starts.
 stt = true
 stt_python = ""
@@ -447,6 +448,15 @@ stt_models_dir = ""
 stt_model = "medium"
 stt_idle_min = 10
 stt_threads = 8
+# Talking to her with the microphone: hold mic_key, speak, let go; the words go to her as if you had typed them. Needs
+# stt_python and stt_models_dir above and parec (libpulse). The microphone is open only while the key is held, a tap
+# does nothing and Esc drops the recording; mic_silence seconds of silence end it too (0 = only the key does), and so
+# does a minute. While a game runs, and with mic = false (at once, without a restart), the key belongs to the other
+# programs again. mic_source = a source from `pactl list short sources`, "" = the system's default microphone.
+mic = false
+mic_key = "<Super>q"
+mic_source = ""
+mic_silence = 4
 # One memory for the desktop and for where else she talks to you: the address of a server that keeps it
 # (the one in [afterlife] base_url; the route and the fields are in docs/CONTRACT.md) and the file with your device
 # token for it. Before an answer she asks it for what it knows about the two of you (lessons, summaries, the last

@@ -28,6 +28,7 @@ from .collect.t3code import app_link  # noqa: E402
 from .collector import Collector  # noqa: E402
 from .context import active_prop, idle_seconds  # noqa: E402
 from .games import game_running  # noqa: E402
+from .hotkey import pretty  # noqa: E402
 from .media import MediaWatcher  # noqa: E402
 from .scene import Scene, load_holdout  # noqa: E402
 
@@ -295,7 +296,7 @@ class WiseOneDriver:
         self.wise = wise_one.WiseOne(sec, log=log, config_path=config_path)
         self.talk, self.moods, self.reacted, self.linked = None, sec.get('moods') or {}, None, False
         self.voice, self.voice_on, self.said_aloud, self.in_game, self.in_media = None, bool(sec.get('voice')), None, False, False
-        self.phone = None
+        self.phone = self.stt = self.mic = None
         self.voice_asks, self.asked_aloud = sec.get('voice_asks', True), {}
         if sec.get('talk', True):
             from . import talk
@@ -305,8 +306,15 @@ class WiseOneDriver:
             self.wise.talker, self.linked = talker.answer, talker.link is not None
             self.wise.on_change = lambda: GLib.idle_add(self.refresh)  # from the answering thread: show it now
             self.voice = Voice.from_config(sec, self.may_speak, log=log)
+            from .mic import Mic
             from .phone import Phone
-            self.phone = Phone.from_config(sec, self.wise, panels, talker, log=log, config_path=config_path)
+            from .stt import Transcriber
+            self.stt = Transcriber(sec, log=log)  # one model for the microphone and the phone
+            self.mic_on = bool(sec.get('mic'))
+            self.mic = Mic(sec, self.stt, on_text=lambda text: GLib.idle_add(self.take_in, [text]),
+                           on_start=lambda: GLib.idle_add(self.listen), on_change=lambda: GLib.idle_add(self.refresh), log=log)
+            self.phone = Phone.from_config(sec, self.wise, panels, talker, log=log, config_path=config_path,
+                                           transcriber=self.stt)
             if self.phone:
                 self.phone.start()
             self.wise.recover()  # an action the last run was cut short in
@@ -321,7 +329,8 @@ class WiseOneDriver:
         mascot.on_answer = self.on_answer
         print(f'{TITLE}: wise one on: T3 Code' + (', Vikunja' if self.vik else ' (no vikunja_url)')
               + (', talk' if self.talk else '') + (', memory link' if self.linked else '')
-              + (', voice' if self.voice else '') + (', phone' if self.phone else ''), flush=True)
+              + (', voice' if self.voice else '') + (', phone' if self.phone else '')
+              + (f', microphone ({pretty(self.mic.key)})' if self.mic and self.mic_on else ''), flush=True)
         GLib.timeout_add_seconds(2, steady(self.tick, 'wise one'))
 
     def hear(self):
@@ -330,12 +339,31 @@ class WiseOneDriver:
         said = self.talk.take_said()
         if self.voice and self.talk.take_wake():
             self.voice.wake()  # the box is open: it loads while the owner writes and she thinks
+        if said:
+            self.take_in(said)
+
+    def take_in(self, said):
+        """Sentences of the owner's, typed or spoken: in the bubble now, the answer follows."""
         for text in said:
             self.wise.said(text)
-        if said:
-            if self.voice:
-                self.voice.wake()
-            self.tick()
+        if self.voice:
+            self.voice.wake()
+        self.tick()
+        return False
+
+    def listen(self):
+        """The owner holds the key and speaks: she is quiet meanwhile, and her voice may start loading."""
+        if self.voice:
+            self.voice.wake()
+        return False
+
+    def mic_may_listen(self):
+        """[wise_one] mic as it is in the file now. Never under a game (the recognition takes half the processor) and not
+        while she is hidden: then nothing on the screen would say that the microphone is open."""
+        if self.playing() or self.mascot.paused or not self.mascot.ready:
+            return False
+        on = config_mod.read_value(self.config_path, 'wise_one', 'mic', False) if self.config_path else self.mic_on
+        return bool(on) and self.stt.available()
 
     def _media_quiet(self):
         return bool(getattr(self, 'watching', lambda: False)()) and not bool(getattr(self, 'ask_in_media', False))
@@ -355,6 +383,10 @@ class WiseOneDriver:
         """The question in the bubble, or none. An answer of hers also gets the face and the gesture of its
         mood, once."""
         m = self.mascot
+        heard = self.mic.question() if self.mic else None
+        if heard:  # over whatever stands there, which is back afterwards: a question, an answer on its way
+            m.ask(heard)
+            return
         if q is None:
             m.unask()
             return
@@ -394,9 +426,11 @@ class WiseOneDriver:
         if self.playing() != self.in_game:
             self.in_game = not self.in_game
             if self.in_game:
-                for part in (self.voice, getattr(self, 'phone', None)):
+                for part in (self.voice, self.stt):
                     if part:
                         part.release()
+        if self.mic:
+            self.mic.enable(self.mic_may_listen())
         watching_now = bool(getattr(self, 'watching', lambda: False)())
         media_quiet = watching_now and not bool(getattr(self, 'ask_in_media', False))
         if self.voice and media_quiet != getattr(self, 'in_media', False):
@@ -452,11 +486,17 @@ class WiseOneDriver:
         st = self.wise.status()
         if self.voice and self.voice.error:
             st['error'] = st['error'] or f'voice: {self.voice.error}'
+        if self.mic and self.mic.trouble():
+            st['error'] = st['error'] or f'mic: {self.mic.trouble()}'
         return st
 
     def close(self):
+        if self.mic:
+            self.mic.close()
         if self.phone:
             self.phone.close()
+        if self.stt:
+            self.stt.close()
         if self.voice:
             self.voice.close()
 
