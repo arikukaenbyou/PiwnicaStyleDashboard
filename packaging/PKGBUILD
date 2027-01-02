@@ -13,7 +13,7 @@ optdepends=('ttf-jetbrains-mono: panel font'
             'webkit2gtk-4.1: Live2D character following the cursor ([mascot])'
             'xfconf: holdout lookup next to the XFCE wallpaper'
             'nvidia-utils: NVIDIA GPU load and temperature'
-            'libpulse: the anvil sound ([anvil] sound)')
+            'libpulse: the anvil sound ([anvil] sound), Wise One'\''s voice and microphone')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 

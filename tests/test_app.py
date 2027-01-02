@@ -69,6 +69,7 @@ class TestWiseOneDriver(unittest.TestCase):
         d.limits, d.playing, d.game = lambda: None, lambda: False, lambda: False
         d.voice, d.voice_on, d.said_aloud, d.in_game = None, False, None, False
         d.voice_asks, d.asked_aloud = True, {}
+        d.mic = d.stt = d.mic_error = None
         d.spawn = lambda cmd, trouble: self.spawned.append(cmd)
 
     def test_what_was_said_shows_at_once_and_her_answer_comes_with_its_mood(self):
@@ -140,10 +141,77 @@ class TestWiseOneDriver(unittest.TestCase):
 
     def test_a_game_gets_the_memory_of_the_speech_recognition_back_without_her_voice_too(self):
         d, freed, game = self.d, [], [True]
-        d.voice, d.phone, d.playing = None, SimpleNamespace(release=lambda: freed.append(1)), lambda: game[0]
+        d.voice, d.stt, d.playing = None, SimpleNamespace(release=lambda: freed.append(1)), lambda: game[0]
         d.tick()
         d.tick()
         self.assertEqual((freed, self.wise.game), ([1], True))
+
+    def with_mic(self, **switch):
+        d, state = self.d, dict({'mic': True, 'game': False, 'stt': True, 'says': None}, **switch)
+        d.stt = SimpleNamespace(release=lambda: None, available=lambda: state['stt'])
+        d.mic = SimpleNamespace(on=None, question=lambda: state['says'], trouble=lambda: state.get('trouble'))
+        d.mic.enable = lambda on: setattr(d.mic, 'on', on)
+        d.playing = lambda: state['game']
+        p = mock.patch.object(app.config_mod, 'read_value', lambda path, sec, key, default=None: state.get(key, default))
+        p.start()
+        self.addCleanup(p.stop)
+        return state
+
+    def test_the_microphone_key_is_taken_only_while_she_may_listen(self):
+        d, state = self.d, self.with_mic()
+        for change, on in (({}, True), ({'mic': False}, False), ({'mic': True}, True), ({'game': True}, False),
+                           ({'game': False}, True), ({'stt': False}, False), ({'stt': True}, True)):
+            state.update(change)
+            d.tick()
+            self.assertEqual(d.mic.on, on, change)
+        state['stt'] = False
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            d.tick()
+            d.tick()
+        self.assertEqual(out.getvalue().count('no microphone'), 1)  # said once, and it stays in the status
+        self.assertIn('stt_python', d.status()['error'])
+        state['stt'] = True
+        d.tick()
+        self.assertIsNone(d.status()['error'])
+        d.mascot.paused = True  # hidden: nothing would show that the microphone is open
+        d.tick()
+        self.assertFalse(d.mic.on)
+
+    def test_what_the_microphone_says_stands_over_a_question_that_is_back_afterwards(self):
+        d, m, state = self.d, self.d.mascot, self.with_mic()
+        self.wise.test('Test?')
+        d.tick()
+        state['says'] = {'id': 'mic#1', 'head': 'Mikrofon', 'text': 'Słucham…'}
+        d.refresh()
+        state['says'] = None
+        d.refresh()
+        self.assertEqual([t for _, t in m.asked], ['Test?', 'Słucham…', 'Test?'])
+        state['trouble'] = 'Nie mogę otworzyć mikrofonu.'
+        self.assertEqual(d.status()['error'], 'mic: Nie mogę otworzyć mikrofonu.')
+
+    def test_her_answer_that_comes_while_the_owner_speaks_is_in_sight_and_still_hers_afterwards(self):
+        d, m, state = self.d, self.d.mascot, self.with_mic()
+        d.take_in(['co mam dziś?'])
+        state['says'] = {'id': 'mic#1', 'head': 'Mikrofon', 'text': 'Słucham…', 'wait': True}
+        d.refresh()
+        self.jobs.pop()()  # the answer
+        d.refresh()
+        state['says'] = None  # Esc
+        d.refresh()
+        self.assertEqual(m.asked[-3:], [('Mikrofon', 'Słucham…'), ('Mikrofon: Słucham…', 'Hej.'), ('Ty: co mam dziś?', 'Hej.')])
+        self.assertEqual(len(m.played), 1)
+
+    def test_spoken_words_go_the_way_of_typed_ones_and_she_is_quiet_while_the_owner_speaks(self):
+        d, calls = self.d, []
+        self.with_mic()
+        d.voice = SimpleNamespace(wake=lambda: calls.append('wake'), say=calls.append, hush=lambda: None, allowed=lambda: True)
+        self.assertIs(d.listen(), False)  # once, GLib.idle_add would call it again
+        self.assertEqual(calls, ['wake'])
+        self.assertIs(d.take_in(['co mam dziś?']), False)
+        self.assertEqual(d.mascot.asked, [('Ty: co mam dziś?', '…')])
+        self.jobs.pop()()
+        d.tick()
+        self.assertEqual((d.mascot.asked[-1], calls), (('Ty: co mam dziś?', 'Hej.'), ['wake', 'wake', 'Hej.']))
 
     def test_a_question_is_read_once_and_only_to_somebody(self):
         d, said, idle = self.d, [], [600]
@@ -324,6 +392,16 @@ class TestWiseOneDriverStart(unittest.TestCase):
         self.assertIs(d.tick(), True)  # one round of the real thing: nothing waits, nothing is shown
         self.assertIs(d.hear(), None)
         self.assertEqual((d.mascot.asked, d.mascot.unasked), ([], 1))
+
+    def test_the_microphone_and_the_phone_share_one_model(self):
+        sec = dict(enabled=True, mic=True, mic_key='<Super>m', phone_listen='127.0.0.1:0')
+        with mock.patch('piwnica_dashboard.stt.Transcriber.available', lambda self: True):
+            d, out = self.start(**sec)
+        self.addCleanup(d.close)
+        self.assertIn(', talk, phone, microphone (Super+M)\n', out)
+        self.assertIs(d.phone.transcriber, d.mic.stt)
+        d.tick()  # no stt_python here: no key is taken, the X server is not even asked
+        self.assertIsNone(d.mic.watch.thread)
 
     def test_talking_can_be_left_off(self):
         d, out = self.start(enabled=True, talk=False)

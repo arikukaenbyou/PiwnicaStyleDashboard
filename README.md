@@ -343,6 +343,17 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   example. She is silent in `quiet_hours`, during
   a game and over anything fullscreen, and `voice = false` silences her at once, without a restart. No voice and no
   model come with the dashboard.
+- **The microphone (optional):** with `mic = true` you hold `mic_key` (Super+Q), speak and let go: the words go to her as
+  if you had typed them. The bubble says *Słucham…* from the moment the microphone is open and *Rozpoznaję…* while
+  the speech is turned into text, on this computer's processor: a Python with
+  [faster-whisper](https://github.com/SYSTRAN/faster-whisper) in `stt_python` and its models in `stt_models_dir`. The
+  microphone is open only while the key is down; a tap does nothing, Esc drops the recording, and `mic_silence` seconds
+  of silence or a full minute end it too. She is quiet while you speak. The recording is deleted as soon as it is text
+  and never leaves the computer; the text then goes the way of a typed sentence. `mic_source` picks a microphone
+  other than the system's default. While a game runs the key belongs to the game and the model leaves the memory;
+  `mic = false` gives the key back at once, without a restart. On a busy Ryzen 5 5600 `medium` takes 4-5 s from letting go to
+  the text and 1.3 GB of memory, which is free again after `stt_idle_min` minutes; `stt_model = "small"` takes about 2 s
+  and 0.7 GB, with more words misheard. Needs `parec` (libpulse).
 - **One memory with a server (optional):** `link_url` names a server that keeps her memory too, so the desktop and
   wherever else she talks to you share it; `link_token_file` holds your device token for it. Before an answer she
   asks it for what it knows about the two of you (lessons, summaries of earlier conversations, the last exchanges
@@ -503,6 +514,14 @@ kliknięcia i omija postać na tapecie (maska holdout).
   czytanie. Czyta też swoje pytania (`voice_asks`: `true`, `false` albo lista kategorii np. `["remind", "t3", "due", "task", "start", "daily"]`, odczytywana na żywo bez restartu), każde raz i tylko, gdy ktoś siedzi przy komputerze, w krótkiej wersji głosowej (przy wątkach T3 sam projekt i rodzaj pytania, bez nazwy aktywnego okna).
   `voice_player` wysyła dźwięk na inny głośnik, np. przez ssh. Milczy w `quiet_hours`, w grze i przy pełnym ekranie; `voice = false` ucisza ją od razu, bez restartu.
   Głosu ani modelu nie ma w repo.
+- **Mikrofon (`mic`, `mic_key`, `mic_source`, `mic_silence`):** przytrzymujesz Super+Q, mówisz i puszczasz, a zdanie trafia do
+  niej tak jak wpisane. W dymku stoi „Słucham…”, gdy mikrofon jest otwarty, a potem „Rozpoznaję…”. Mowę rozpoznaje
+  lokalnie faster-whisper na procesorze (`stt_python`, `stt_models_dir`), ten sam co dla telefonu. Mikrofon działa tylko przy
+  wciśniętym klawiszu: stuknięcie nic nie robi, Esc przerywa, a nagranie kończy też cisza (`mic_silence`, 4 s) albo
+  minuta. Nagranie znika zaraz po rozpoznaniu i nie opuszcza komputera; tekst idzie dalej jak każde wpisane zdanie. W grze skrót wraca do gry, a model zwalnia
+  pamięć; `mic = false` oddaje skrót od razu, bez restartu. Na obciążonym Ryzenie 5 5600 model `medium` potrzebuje 4–5 s
+  od puszczenia do tekstu i 1,3 GB RAM-u (zwalnia go po `stt_idle_min` minutach), a `stt_model = "small"` ok. 2 s i
+  0,7 GB, ale częściej myli słowa. Wymaga `parec` (libpulse).
 - **Własny układ:** `[layout."1200x1920"]` z `panel = [x, y, szer, wys]` przypina panele w danym miejscu.
   Miejsce, które dotyka postaci, wychodzi poza ekran albo nachodzi na inny panel, jest pomijane.
 - **Licencja:** MIT tylko dla kodu. Postać **Wise One** (imię, wizerunek, grafiki, model Live2D) jest chroniona,
