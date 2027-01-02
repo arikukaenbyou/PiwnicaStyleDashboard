@@ -35,6 +35,7 @@ PORT = 8791
 BODY_MAX = 128 * 1024
 AUDIO_MAX = stt.AUDIO_MAX
 RULES_MAX, CONTEXT_MAX, TEXT_MAX, ACTIONS_MAX, HOME_ACTIONS_MAX = 12000, 16000, 4000, 8, 4
+ANSWERS_MAX = 100  # reminders the phone may answer at once
 PENDING_TTL, PENDING_MAX = 900, 50  # 15 min for a proposed home action or undo to be tapped on the phone
 CLIENT_WAIT = 95  # s the phone waits for an answer: what comes later nobody sees, so nothing is done on its own then
 TAKES, TAKES_LONG = 15, {'find_phone': 60, 'light': 27, 'remind': 1}  # s an action done on its own may take before its result is known
@@ -257,6 +258,21 @@ def _text(doc, key, n):
     return v.strip()[:n]
 
 
+def _answers(raw, now):
+    """[{'id', 'at', 'again'}] from the phone: what became of the reminders that rang there. What makes no sense is
+    left out: one bad entry must not keep the others from getting through."""
+    def when(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= now + actions.FAR else None
+    out = []
+    for a in (raw if isinstance(raw, list) else ())[:ANSWERS_MAX]:
+        if not isinstance(a, dict) or not isinstance(a.get('id'), str) or when(a.get('at')) is None:
+            continue
+        if a.get('again') is not None and when(a['again']) is None:
+            continue
+        out.append({'id': a['id'], 'at': a['at'], 'again': a.get('again')})
+    return out
+
+
 def _parse_game_servers(raw):
     """{key: {'label', 'canRestart'}} from the phone's /api/companion/gameservers snapshot."""
     if not isinstance(raw, list):
@@ -400,7 +416,7 @@ class Phone:
             in_time = until is None or self.clock() + TAKES_LONG.get(a['kind'], TAKES) <= until
             if a['kind'] in auto_allowed and auto_count < actions.AUTO_MAX and in_time:
                 auto_count += 1
-                res = self.wise.execute_confirmed(a, aid, now=now, where=where, auto=True)
+                res = self.wise.execute_confirmed(a, aid, now=now, where=where, auto=True, there=role == 'phone')
                 can_undo = bool(res.get('ok') and res.get('can_undo') and res.get('undo'))
                 if can_undo:
                     with self.pending_lock:
@@ -534,7 +550,7 @@ class Phone:
             if not ok:
                 self._again(aid, item)
             return {'ok': True, 'message': msg}
-        res = self.wise.execute_confirmed(a, aid, now=now, where=where)
+        res = self.wise.execute_confirmed(a, aid, now=now, where=where, there=role == 'phone')
         if not res['ok']:
             if not res.get('unsure') or a['kind'] == 'light':  # it did not happen, or may happen twice: tap again
                 self._again(aid, item)
@@ -568,6 +584,23 @@ class Phone:
                 self.undoable[aid] = item
             raise Refused(502, 'undo_failed', res['message'])
         return {'ok': True, 'message': res['message']}
+
+    def waiting(self, doc, role='phone'):
+        """The phone's look every quarter of an hour: takes what the owner answered there to the reminders that rang,
+        and gives the reminders it is to ring with and the threads that wait for him."""
+        if role == 'stacja':
+            raise Refused(403, 'station_forbidden', 'Przypomnienia dzwonią tylko w telefonie.')
+        if not isinstance(doc, dict) or doc.get('rings') not in (None, True, False):
+            raise Refused(400, 'bad_request', 'Zapytanie ma być obiektem JSON.')
+        if not self.wise:  # not an empty list: the phone would drop its alarms
+            raise Refused(503, 'no_home', 'Przypomnienia nie są tutaj podpięte.')
+        now = self.clock()
+        answers = _answers(doc.get('answered'), now)
+        if answers and not self.wise.from_phone(answers, now):
+            raise Refused(503, 'state', 'Nie mogę zapisać stanu przypomnień.')
+        self.wise.phone_rings_at = now if doc.get('rings') else None
+        reminders, threads = self.wise.for_phone(now)
+        return {'ok': True, 'reminders': reminders, 'threads': threads}
 
     def transcribe(self, data, content_type='', role='phone'):
         """Local faster-whisper transcription of a short audio clip from the owner's phone."""
@@ -678,6 +711,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({
             '/wise-one/talk': lambda role: self.server.phone.talk(self.body(), role=role),
             '/wise-one/act': lambda role: self.server.phone.act(self.body(), role=role),
+            '/wise-one/waiting': lambda role: self.server.phone.waiting(self.body(), role=role),
             '/wise-one/undo': lambda role: self.server.phone.undo(self.body(), role=role),
             '/wise-one/transcribe': lambda role: self.server.phone.transcribe(
                 self.raw_body(AUDIO_MAX), self.headers.get('Content-Type') or '', role=role),

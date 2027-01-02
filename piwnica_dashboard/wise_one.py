@@ -56,6 +56,9 @@ MAX_REMINDERS = 100
 CHANGED_FOR = 1500  # s: longer than it takes the list of open tasks to come round again
 UNDO = {'find_phone': 'Ucisz'}
 DOING = {'light': 'Przełączam światło…', 'task': 'Dodaję do Vikunji…', 'genesis_note': 'Zapisuję w Genesis…', 'find_phone': 'Dzwonię…'}
+PHONE_EVERY, PHONE_SEEN = 20 * 60, 3600  # s: the phone looks about every 15 min; silent this long, it may be off
+PHONE_ASKS = ('question', 'plan', 'failed')  # threads the phone is told of; a finished one can wait for the desktop
+PHONE_WAITED, PHONE_THREADS = 300, 8  # s a thread waits before the phone hears of it; how many at most
 PROPOSAL_SHOW = 900  # s a proposal waits for its click, as long as on the phone
 NO_TRACE = ' Tego wyniku nie udało się zapisać w dzienniku.'
 DEFAULT_MODELS = {
@@ -281,6 +284,7 @@ class WiseOne:
         self.seq = 0
         self.mtime = None
         self.launching = set()  # ids being started right now by this process
+        self.phone_rings_at = None  # when the phone last took the reminders and could ring with them
         self.st = self._load()
 
     # -- state ---------------------------------------------------------------------------------
@@ -441,6 +445,56 @@ class WiseOne:
         self.current, self.shown_at = self._q(f'remind:{due["id"]}', due['at'], 'remind', 'Przypomnienie', late + due['text'], [
             ('ok', 'OK'), ('in:600', 'Za 10 minut'), ('in:3600', 'Za godzinę')], remind=due['id']), now
         return self.current
+
+    # -- the phone rings with the same reminders (phone.py, /wise-one/waiting) -------------------
+    def phone_rings(self, now, at=None, there=False):
+        """The phone fetches the reminders and will ring. One set here (not `there`, on the phone) for the time
+        `at` reaches it only with its next look."""
+        if self.phone_rings_at is None or now - self.phone_rings_at > PHONE_SEEN:
+            return False
+        return there or at is None or at - now >= PHONE_EVERY
+
+    def _remind_where(self, at, now, there=False):
+        return 'na pulpicie i w telefonie' if self.phone_rings(now, at, there) else 'na pulpicie'
+
+    def from_phone(self, answers, now):
+        """What the owner answered on the phone to the reminders that rang there: [{'id', 'at', 'again'}], `at` the
+        time it rang for, `again` when to come back with it (None: done). One moved or answered here meanwhile stays
+        as it is. False when it cannot be written down."""
+        with self.lock:
+            self.reload_if_changed()
+            old, new = self.st['reminders'], []
+            said = {a['id']: a for a in answers}
+            for m in old:
+                a = said.get(m['id'])
+                if a is None or abs(m['at'] - a['at']) >= 1:
+                    new.append(m)
+                elif a['again'] is not None:
+                    new.append(dict(m, at=a['again']))
+            if new == old:
+                return True
+            self.st['reminders'] = new
+            if not self.save():
+                self.st['reminders'] = old
+                return False
+            return True
+
+    def for_phone(self, now):
+        """(reminders, T3 threads that have waited a while for the owner's answer, or None when T3 Code cannot be read)."""
+        with self.lock:
+            self.reload_if_changed()
+            reminders = [{'id': m['id'], 'text': m['text'], 'at': int(m['at'])}
+                         for m in sorted(self.st['reminders'], key=lambda m: m['at'])]
+            t3 = self.t3 or {}
+            if not t3 or t3.get('error'):
+                return reminders, None
+            kinds = [k for k in self.sec.get('t3_ask') or PHONE_ASKS if k in PHONE_ASKS]
+            threads = [{'id': it['id'], 'run': str(it.get('run') or ''), 'kind': it['kind'], 'title': str(it.get('title') or '?')[:120],
+                        'project': str(it.get('project') or 'T3')[:60], 'link': it.get('link') or '', 'at': int(it.get('at') or 0)}
+                       for it in t3.get('items') or ()
+                       if it['kind'] in kinds and now - (it.get('at') or 0) >= PHONE_WAITED
+                       and not self.quiet(f't3:{it["id"]}', it.get('run'), now)]
+            return reminders, threads[:PHONE_THREADS]
 
     def _here(self, path, name=None):
         return self.front is not None and context.same_project((self.t3 or {}).get('here'), path, name)
@@ -1040,7 +1094,7 @@ class WiseOne:
             self._told('remind', f'Nie zapisałam przypomnienia: {why}.', now, ok=False)
             return
         traced = self._trace('done', aid, now, kind='remind')
-        self._told('remind', f'Zapisane. Przypomnę na pulpicie {actions.when_exactly(a["at"], now)}.' + ('' if traced else NO_TRACE), now)
+        self._told('remind', f'Zapisane. Przypomnę {self._remind_where(a["at"], now)} {actions.when_exactly(a["at"], now)}.' + ('' if traced else NO_TRACE), now)
 
     def _do_task(self, a, aid, now):
         self._wait_for(aid, 'task', 'Dodaję do Vikunji…', now)
@@ -1111,10 +1165,10 @@ class WiseOne:
 
         self.spawn(work)
 
-    def execute_confirmed(self, a, aid, now=None, where=None, auto=False, already_traced=False):
+    def execute_confirmed(self, a, aid, now=None, where=None, auto=False, already_traced=False, there=False):
         """Runs a pre-validated proposal synchronously with full journal trace.
         Returns {'ok': bool, 'message': str, 'can_undo': bool, 'undo': dict|None}, and 'unsure' on a failure after
-        which it may have happened all the same. Waits for the network: not under the lock."""
+        which it may have happened all the same. `there`: asked for on the phone. Waits for the network: not under the lock."""
         now = self.clock() if now is None else now
         kind = a['kind']
         extra = {'where': where} if where else {}
@@ -1135,7 +1189,7 @@ class WiseOne:
                     self._trace('failed', aid, now, kind=kind, error='state', **extra)
                     return {'ok': False, 'message': 'Nie zapisano przypomnienia: błąd zapisu stanu.', 'can_undo': False}
             self._trace('done', aid, now, kind=kind, **extra)
-            return {'ok': True, 'message': f'Przypomnę na pulpicie {actions.when_exactly(a["at"], now)}.',
+            return {'ok': True, 'message': f'Przypomnę {self._remind_where(a["at"], now, there)} {actions.when_exactly(a["at"], now)}.',
                     'can_undo': True, 'undo': {'kind': 'remind', 'id': aid, 'text': a['text']}}
         if kind == 'light':
             on = a['state'] == 'on'

@@ -122,9 +122,10 @@ SHARED_RULES = """\
 - Dane o komputerze i usługach to odczyty i mogą się mylić. Gdy właściciel mówi, że jest inaczej, wierz jemu,
   powiedz krótko, z czego wziął się odczyt, i nie powtarzaj go w tej rozmowie.
 - Co ma dopisek „odłożone w dymku”, to właściciel sam odsunął: nie przypominaj o tym, chyba że o to pyta.
-- Sama z siebie odzywasz się tylko na pulpicie: pytaniem w dymku, przypomnieniem i planem dnia. W telefonie
-  odpowiadasz, gdy on pisze albo mówi; przypomnienie też pokaże się na pulpicie. Nie obiecuj, że przypilnujesz
-  czegoś inaczej: powiedz wprost, gdzie to zobaczy.
+- Sama z siebie odzywasz się na pulpicie: pytaniem w dymku, przypomnieniem i planem dnia. Gdy dane mówią, że
+  telefon odbiera przypomnienia, dzwoni też on, a o czekającym wątku T3 pokazuje powiadomienie; bez tego zdania
+  w danych telefon milczy, dopóki właściciel sam nie napisze albo nie powie. Nie obiecuj, że przypilnujesz czegoś
+  inaczej: powiedz wprost, gdzie to zobaczy.
 - Zacznij od odpowiedzi, nie od powtórzenia jego słów.
 - Gdy mówi, że jest zmęczony, przytłoczony albo nie wyrabia: bez żartów i bez wyliczania zaległości. Zaproponuj
   jedną rzecz, którą może odłożyć albo oddać, mood "worried" albo "neutral". Gdy wspomina o samobójstwie,
@@ -357,6 +358,9 @@ def facts(wise, now, panels=None):
         out.append('Zadania z Vikunji gotowe do oddania agentowi:')
         out += [f'- #{c["id"]} „{_s(c.get("title"))}” ({_s(c.get("repo"), 40)})' + (PUT_OFF if off else '') for c, off in cands]
     out += [f'Zaplanowany start wątku: {named(s)}, {fmt_when(s["at"], now)}, {label}.' for s, label in starts[:6]]
+    if wise.phone_rings(now):
+        out.append('Telefon odbiera przypomnienia i dzwoni z nimi sam, także poza domem. Nowe z pulpitu docierają do niego '
+                   'w ciągu kwadransa, więc te na za chwilę pokażą się tylko na pulpicie.')
     if reminders:
         out.append('Przypomnienia, o które prosił:')
         out += [f'- {fmt_when(r["at"], now)}: „{_s(r["text"])}”' for r in reminders[:8]]

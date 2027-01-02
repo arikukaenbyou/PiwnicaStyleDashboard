@@ -54,7 +54,7 @@ NO_RULE = """\
   wprost, że tego tu nie umiesz.
 """
 FIELDS = {
-    'remind': '  - kind "remind" to przypomnienie w dymku na pulpicie (w telefonie się nie pojawi). text: o czym, krótko; at: pora czasu lokalnego jako '
+    'remind': '  - kind "remind" to przypomnienie w dymku na pulpicie, a gdy telefon je odbiera (mówią o tym dane), także alarm w telefonie. text: o czym, krótko; at: pora czasu lokalnego jako '
               '"RRRR-MM-DD GG:MM" albo "+20m", "+2h" od teraz.\n',
     'task': '  - kind "task" to nowe zadanie w Vikunji. text: tytuł; more: opis, gdy jest co dopisać; project: nazwa '
             'jednego z projektów z danych, gdy któryś pasuje.\n',

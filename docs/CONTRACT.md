@@ -360,6 +360,35 @@ niepewnym wyniku, bo powtórka niczego nie dubluje. Nieudane `undo` zawsze możn
 można zatwierdzić jeszcze raz, z wynikiem następnej próby.
 Token stacji (`role: "stacja"`) nie dostaje `build_rerun`, `game_restart` ani `/wise-one/transcribe` (403 `station_forbidden`).
 
+`POST /wise-one/waiting`: telefon pyta co ok. 15 minut (dom albo VPN), po otwarciu aplikacji i zaraz po rozmowie, która mogła
+zmienić przypomnienia. Jedno zapytanie w obie strony: oddaje odpowiedzi na przypomnienia, które zadzwoniły w telefonie,
+i odbiera aktualną listę. Telefon dzwoni potem sam, także bez sieci. Token stacji dostaje 403 `station_forbidden`.
+
+<!-- przyklad: phone-waiting -->
+```json
+{"rings": true, "answered": [{"id": "p-1767610800-1", "at": 1767614400}, {"id": "p-1767610800-2", "at": 1767614400, "again": 1767615000}]}
+```
+
+| Pole | Typ | Znaczenie |
+|---|---|---|
+| `rings` | bool | telefon może zadzwonić (ma zgodę na powiadomienia). Tylko wtedy Wise One mówi, że przypomni „także w telefonie”, i tylko przez godzinę od ostatniego zapytania |
+| `answered[]` | `{id, at, again}`, do 100 | odpowiedź właściciela w telefonie: `at` to pora, na którą przypomnienie dzwoniło (z poprzedniej odpowiedzi), `again` nowa pora („za 10 minut”); bez `again` przypomnienie jest załatwione i znika też z pulpitu. Gdy na pulpicie zmieniło się w międzyczasie, wpis jest pomijany. Powtórka niczego nie psuje |
+
+<!-- przyklad: phone-waiting-answer -->
+```json
+{
+  "ok": true,
+  "reminders": [{"id": "p-1767610800-2", "text": "Zadzwonić do serwisu", "at": 1767615000}],
+  "threads": [{"id": "th-1", "run": "run-7", "kind": "question", "title": "Poprawki panelu", "project": "Przykład",
+               "link": "https://app.t3.codes/threads/env-1/th-1", "at": 1767610000}]
+}
+```
+
+`reminders[]` to pełna lista (czasy w sekundach epoki): czego na niej nie ma, tego telefon już nie przypomina. `threads[]` to wątki
+T3 Code, które czekają na właściciela co najmniej 5 minut: pytanie albo zgoda (`question`), plan (`plan`), porażka (`failed`);
+najwyżej 8, bez tych, które odłożył w dymku, i bez zakończonych. `null` znaczy, że komputer nie wie (T3 Code nie odpowiada).
+Błędy: 503 `no_home` (bez Wise One na pulpicie) i 503 `state` (nie zapisano odpowiedzi; telefon odda je następnym razem).
+
 `POST /wise-one/transcribe` przyjmuje krótkie nagranie audio (WAV/M4A/OGG/WEBM, do 4 MiB) z telefonu,
 rozpoznaje je lokalnie przez `faster-whisper` (`stt.py`) i zwraca `{"ok": true, "text": "…", "ms": 2300}`
 (nagranie jest kasowane natychmiast po transkrypcji). `GET /wise-one/status` podaje dodatkowo `stt: true|false`
