@@ -346,7 +346,7 @@ z odpowiedzi modelu nic do polecenia nie trafia. Może go użyć także stacja.
 
 `homeActions[]` to zweryfikowane propozycje akcji wymagających dotknięcia (`thread`, `thread_reply`, `task_close`,
 `build_rerun`, `game_restart`, a także akcje wyłączone z `auto_actions`), najwyżej 4, zapisane po stronie komputera
-z 15-minutowym czasem ważności. Dla `thread` obiekt niesie `model` i `models[]`, dla `build_rerun` i `game_restart`
+z 15-minutowym czasem ważności. Dla `thread` obiekt niesie `model` i `models[]`, a `thread`, `thread_reply`, `build_rerun` i `game_restart`
 flagę `requiresBiometric: true` (a dla `game_restart` również `clientSide: true` i `target`, bo restart wykonuje sama
 aplikacja). Zatwierdzenie dotknięciem wysyła `POST /wise-one/act` z `{"id": "<id>"}` (opcjonalnie `model` dla `thread`
 albo `clientResult` dla `game_restart`; wykonanie jednorazowe, z pełnym wpisem w `wise-one-actions.jsonl`).
@@ -355,7 +355,7 @@ dotknięcie dostaje 404, żeby nic nie powstało dwa razy. Nieudane `undo` zawsz
 `clientResult` dostaje 400 i zostaje do zatwierdzenia. `clientResult` to `{"ok": bool, "message": tekst, "unsure": bool}`;
 `unsure: true` znaczy, że serwer mógł się jednak zrestartować (w dzienniku: nie wiadomo). Po `ok: false` tę samą akcję
 można zatwierdzić jeszcze raz, z wynikiem następnej próby.
-Token stacji (`role: "stacja"`) nie dostaje `build_rerun`, `game_restart` ani `/wise-one/transcribe` (403 `station_forbidden`).
+Token stacji (`role: "stacja"`) nie dostaje `thread`, `thread_reply`, `build_rerun`, `game_restart` ani `/wise-one/transcribe` (403 `station_forbidden`).
 
 `POST /wise-one/transcribe` przyjmuje krótkie nagranie audio (WAV/M4A/OGG/WEBM, do 4 MiB) z telefonu,
 rozpoznaje je lokalnie przez `faster-whisper` (`stt.py`) i zwraca `{"ok": true, "text": "…", "ms": 2300}`

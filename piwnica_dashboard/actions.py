@@ -22,8 +22,9 @@ KINDS = ('remind', 'task', 'task_close', 'thread', 'thread_reply', 'light', 'gen
 AUTO_ALLOWED = frozenset(('light', 'remind', 'task', 'genesis_note', 'find_phone'))
 ASK_AFTER_WEB = frozenset(('genesis_note',))  # cannot be taken back, and other agents read it
 AUTO_MAX = 2
-BIOMETRIC_KINDS = frozenset(('build_rerun', 'game_restart'))
-STATION_FORBIDDEN = frozenset(('build_rerun', 'game_restart'))
+# A thread is an agent with a shell here, so it is guarded like a build or a restart.
+BIOMETRIC_KINDS = frozenset(('thread', 'thread_reply', 'build_rerun', 'game_restart'))
+STATION_FORBIDDEN = BIOMETRIC_KINDS
 NAMES = {'remind': 'Przypomnienie', 'task': 'Zadanie w Vikunji', 'task_close': 'Zamknięcie zadania',
          'thread': 'Wątek w T3 Code', 'thread_reply': 'Odpowiedź do wątku T3', 'light': 'Światło',
          'genesis_note': 'Notatka w Genesis', 'find_phone': 'Szukanie telefonu', 'build_rerun': 'Ponowienie builda', 'game_restart': 'Restart serwera gry'}
