@@ -1,5 +1,13 @@
 name: tests
-on: [push, pull_request, workflow_dispatch]
+# push tylko dla main: gałąź robocza z PR-em dostawała dwa identyczne przebiegi (push + pull_request).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     runs-on: ubuntu-latest
