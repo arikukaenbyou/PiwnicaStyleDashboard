@@ -132,7 +132,7 @@ class TestServer(Served):
         self.assertIn('telefonu', call.system)
         self.assertIn('SCIAGA', call.system)
         self.assertNotIn('nad Twoją głową', call.system)  # the desktop's rules
-        self.assertIn('W telefonie\n  odpowiadasz, gdy on pisze', call.system)
+        self.assertIn('telefon milczy, dopóki właściciel sam nie napisze', call.system)
         for part in ('Teraz: piątek.', 'EKRAN', 'na pulpicie)', 'Kubek.', 'Co mam?'):
             self.assertIn(part, call.msg)
         self.assertNotIn('Co mam?', ' '.join(call.cmd))  # the command line is readable by every process
@@ -391,6 +391,101 @@ class TestPermissionsAndStation(Tmp):
         except urllib.error.HTTPError as e:
             with e:
                 return e.code, json.load(e)
+
+    def remind(self, aid, at, text='Kawa'):
+        self.wise.st['reminders'].append({'id': aid, 'text': text, 'at': at, 'set': NOON})
+        self.wise.save()
+
+    def test_the_phone_takes_the_reminders_and_gives_back_the_answers(self):
+        self.remind('a', NOON + 60)
+        self.remind('b', NOON + 30.7)
+        self.remind('c', NOON + 90)
+        code, got = self.http('/wise-one/waiting', {'rings': True})
+        self.assertEqual((code, [(r['id'], r['at']) for r in got['reminders']]),
+                         (200, [('b', int(NOON + 30.7)), ('a', int(NOON + 60)), ('c', int(NOON + 90))]))
+        self.now = NOON + 100
+        self.wise.st['reminders'][2]['at'] = NOON + 700  # c: put off on the desktop meanwhile, which stands
+        self.wise.save()
+        said = {'rings': True, 'answered': [{'id': 'a', 'at': int(NOON + 60)}, {'id': 'c', 'at': int(NOON + 90)},
+                                            {'id': 'b', 'at': int(NOON + 30), 'again': int(NOON + 800)},
+                                            {'id': 'x', 'at': 5}, {'id': 'b', 'at': 'zle'}, 'zle', {'id': 'c', 'at': 9, 'again': -1}]}
+        for _ in range(2):  # the answer got lost and the phone says it again
+            code, got = self.http('/wise-one/waiting', said)
+            self.assertEqual((code, [(r['id'], r['at']) for r in got['reminders']]),
+                             (200, [('c', int(NOON + 700)), ('b', int(NOON + 800))]))
+        with open(self.wise.path, encoding='utf-8') as f:
+            self.assertEqual({m['id'] for m in json.load(f)['reminders']}, {'b', 'c'})
+
+    def test_an_answer_that_cannot_be_written_down_is_not_taken(self):
+        self.remind('a', NOON + 60)
+        with mock.patch.object(self.wise, 'save', return_value=False):
+            code, got = self.http('/wise-one/waiting', {'answered': [{'id': 'a', 'at': NOON + 60}]})
+        self.assertEqual((code, got['error']), (503, 'state'))
+        self.assertEqual(len(self.http('/wise-one/waiting', {})[1]['reminders']), 1)
+
+    def test_a_reminder_answered_on_the_phone_leaves_the_desktop(self):
+        self.remind('a', NOON - 5)
+        self.assertEqual(self.wise.step(NOON)['kind'], 'remind')
+        self.http('/wise-one/waiting', {'rings': True, 'answered': [{'id': 'a', 'at': NOON - 5}]})
+        q = self.wise.step(NOON + 1)
+        self.assertTrue(q is None or q['kind'] != 'remind')
+
+    def test_the_threads_that_wait(self):
+        def item(tid, kind='question', ago=600):
+            return {'id': tid, 'kind': kind, 'title': 'T ' + tid, 'project': 'Luneta', 'path': '', 'link': 'https://l/' + tid, 'run': 'r', 'at': NOON - ago}
+        self.wise.feed(t3={'items': [item('1'), item('2', 'finished'), item('3', ago=60), item('4', 'failed'), item('5')], 'error': None})
+        self.wise.hush('t3:5', 'r', NOON + 3600, put_off=True)
+        self.assertEqual([(t['id'], t['kind'], t['link']) for t in self.http('/wise-one/waiting', {})[1]['threads']],
+                         [('1', 'question', 'https://l/1'), ('4', 'failed', 'https://l/4')])
+        self.wise.feed(t3={'items': [], 'error': 'T3 Code state: locked'})
+        self.assertIsNone(self.http('/wise-one/waiting', {})[1]['threads'])
+
+    def test_a_bubble_nobody_answered_does_not_hide_the_thread_from_the_phone(self):
+        it = {'id': '1', 'kind': 'question', 'title': 'T', 'project': 'L', 'path': '', 'link': 'https://l', 'run': 'r', 'at': NOON - 600}
+        self.wise.feed(t3={'items': [it], 'error': None})
+        self.assertEqual(self.wise.step(NOON)['kind'], 't3')
+        for m in range(5, 120, 5):
+            self.wise.step(NOON + m * 60)
+            self.now = NOON + m * 60
+            self.assertEqual(len(self.http('/wise-one/waiting', {})[1]['threads']), 1, m)
+        self.wise.hush('t3:1', 'r', 4102444800)  # opened from the bubble
+        self.assertEqual(self.http('/wise-one/waiting', {})[1]['threads'], [])
+
+    def test_who_may_ask_for_what_waits(self):
+        code, got = self.http('/wise-one/waiting', {}, token=self.stacja_token)
+        self.assertEqual((code, got['error']), (403, 'station_forbidden'))
+        for bad in ([], {'rings': 'tak'}):
+            self.assertEqual(self.http('/wise-one/waiting', bad)[0], 400)
+        self.assertEqual(self.http('/wise-one/waiting')[0], 404)  # a GET
+        self.phone.wise = None
+        self.assertEqual(self.http('/wise-one/waiting', {})[1]['error'], 'no_home')  # not an empty list
+
+    def test_where_a_reminder_will_be_seen_is_said_as_it_is(self):
+        def said(at, token=None):
+            self.reply_doc = {'text': 'Jasne.', 'mood': 'happy', 'home_actions': [{'kind': 'remind', 'text': 'Kawa', 'at': at}]}
+            return self.http('/wise-one/talk', {'said': 'przypomnij'}, token=token)[1]['autoActions'][0]['message']
+        both = 'na pulpicie i w telefonie'
+        self.assertNotIn('telefon', said('+5m'))  # the phone never asked: it does not know of reminders
+        self.http('/wise-one/waiting', {'rings': False})
+        self.assertNotIn('telefon', said('+5m'))  # no leave to show notifications
+        self.http('/wise-one/waiting', {'rings': True})
+        self.assertIn(both, said('+5m'))  # asked for on the phone, which looks again right after
+        self.assertNotIn('telefon', said('+5m', self.stacja_token))  # too soon for its next look
+        self.assertIn(both, said('+1h', self.stacja_token))
+        self.assertTrue(any('dzwoni z nimi sam' in f for f in talk.facts(self.wise, NOON, {})))
+        for late, here, there in ((15, True, True), (50, False, True), (120, False, False)):
+            now = NOON + late * 60
+            self.assertEqual((self.wise.phone_rings(now, now + 22 * 60), self.wise.phone_rings(now, now + 300, there=True)),
+                             (here, there), late)
+
+    def test_the_examples_of_the_contract(self):
+        q, a = example('phone-waiting'), example('phone-waiting-answer')
+        self.assertEqual(len(phone._answers(q['answered'], q['answered'][0]['at'])), 2)
+        self.wise.feed(t3={'items': [dict(a['threads'][0], path='', at=NOON - 999)], 'error': None})
+        self.remind('a', NOON + 60)
+        got = self.http('/wise-one/waiting', q)[1]
+        self.assertEqual((set(got), set(got['reminders'][0]), set(got['threads'][0])),
+                         (set(a), set(a['reminders'][0]), set(a['threads'][0])))
 
     def test_auto_actions_cap_of_two_and_undo_and_no_undo_for_genesis(self):
         # 3 auto-eligible actions: first 2 run immediately (light + genesis_note), 3rd (remind) waits for tap.
