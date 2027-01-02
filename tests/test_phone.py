@@ -131,7 +131,8 @@ class TestServer(Served):
         self.assertEqual(call.cmd[call.cmd.index('--model') + 1], 'claude-opus-5-6')
         self.assertIn('telefonu', call.system)
         self.assertIn('SCIAGA', call.system)
-        self.assertNotIn('dymku', call.system)  # the desktop's rules
+        self.assertNotIn('nad Twoją głową', call.system)  # the desktop's rules
+        self.assertIn('W telefonie\n  odpowiadasz, gdy on pisze', call.system)
         for part in ('Teraz: piątek.', 'EKRAN', 'na pulpicie)', 'Kubek.', 'Co mam?'):
             self.assertIn(part, call.msg)
         self.assertNotIn('Co mam?', ' '.join(call.cmd))  # the command line is readable by every process
@@ -147,7 +148,7 @@ class TestServer(Served):
         desk.answer('A teraz?')
         self.assertIn('w telefonie)\nWłaściciel: Lubię herbatę.', self.calls[-1].msg)
         self.assertIn('1. Lubi herbatę.', self.calls[-1].msg)
-        self.assertIn('dymku', self.calls[-1].system)
+        self.assertIn('nad Twoją głową', self.calls[-1].system)
         self.assertNotEqual(desk._system_path(), self.talker._system_path())  # both run in one process
 
     def test_a_long_answer_is_short_in_the_journal(self):
@@ -596,7 +597,9 @@ class TestPermissionsAndStation(Tmp):
         })
         self.assertEqual(code, 200)
         self.assertEqual(got['homeActions'], [])
-        self.assertEqual(got['autoActions'], [])
+        self.assertEqual([(a['kind'], a['ok'], a['canUndo']) for a in got['autoActions']],
+                         [(k, False, False) for k in ('thread_reply', 'task_close', 'build_rerun', 'game_restart')])
+        self.assertEqual(got['autoActions'][0]['message'], 'Tego nie zrobię: nie znam wątku T3 „th-unknown”.')
 
     def test_station_token_blocks_restarts_builds_and_transcribe(self):
         code, st = self.http('/wise-one/status', token=self.stacja_token)

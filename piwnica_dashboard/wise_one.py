@@ -56,6 +56,7 @@ MAX_REMINDERS = 100
 CHANGED_FOR = 1500  # s: longer than it takes the list of open tasks to come round again
 UNDO = {'find_phone': 'Ucisz'}
 DOING = {'light': 'Przełączam światło…', 'task': 'Dodaję do Vikunji…', 'genesis_note': 'Zapisuję w Genesis…', 'find_phone': 'Dzwonię…'}
+PROPOSAL_SHOW = 900  # s a proposal waits for its click, as long as on the phone
 NO_TRACE = ' Tego wyniku nie udało się zapisać w dzienniku.'
 DEFAULT_MODELS = {
     'sonnet': {'provider': 'claudeAgent', 'model': 'claude-sonnet-5-6', 'effort': 'medium', 'label': 'Sonnet 5.6'},
@@ -336,6 +337,15 @@ class WiseOne:
         q = self.st['quiet'].get(key)
         return bool(q) and q.get('sig') == sig and q.get('until', 0) > now
 
+    def told_tasks(self, now, dues=8, candidates=6):
+        """([(task with a date, put off?)], [(task for an agent, put off?)]) she knows of in a conversation: what the
+        owner put off or skipped in the bubble comes last."""
+        with self.lock:
+            vik = self.vik or {}
+            due = [(d, self.quiet(f'due:{d["id"]}', d['due'], now)) for d in vik.get('due') or ()]
+            cands = [(c, self.quiet(f'task:{c["id"]}', c.get('updated'), now)) for c in vik.get('candidates') or ()]
+        return sorted(due, key=lambda x: x[1])[:dues], sorted(cands, key=lambda x: x[1])[:candidates]
+
     def hush(self, key, sig, until):
         self.st['quiet'][key] = {'sig': sig, 'until': until, 'set': self.clock()}
 
@@ -407,12 +417,15 @@ class WiseOne:
 
     def _reminder(self, now):
         """The reminder whose time has come, as the question on screen: in place of one of hers, never of a
-        conversation (it waits those few minutes)."""
-        if self.current is not None and self.current['kind'] in ('talk', 'remind'):
+        conversation (it waits those few minutes; a proposal that stands longer gives way)."""
+        q = self.current
+        if q is not None and (q['kind'] == 'remind' or q['kind'] == 'talk' and (
+                not q.get('action') or now - self.shown_at <= self._talk_show())):
             return None
         due = min((m for m in self.st['reminders'] if m['at'] <= now), key=lambda m: m['at'], default=None)
         if due is None:
             return None
+        self._let_go('expired', now)
         late = f'Miałam przypomnieć {fmt_when(due["at"], now)}:\n' if now - due['at'] > actions.LATE else ''
         self.current, self.shown_at = self._q(f'remind:{due["id"]}', due['at'], 'remind', 'Przypomnienie', late + due['text'], [
             ('ok', 'OK'), ('in:600', 'Za 10 minut'), ('in:3600', 'Za godzinę')], remind=due['id']), now
@@ -442,7 +455,9 @@ class WiseOne:
             return None
         if self.quiet(f'daily:{part}:{day}', day, now):
             return None
-        doc = rhythm.build(part, now, t3=self.t3, vik=self.vik, panels=self.panels,
+        vik = dict(self.vik or {})  # what the owner put off in the bubble is not counted against him again
+        vik['due'] = [d for d in vik.get('due') or () if not self.quiet(f'due:{d.get("id")}', d.get('due'), now)]
+        doc = rhythm.build(part, now, t3=self.t3, vik=vik, panels=self.panels,
                            reminders=self.st['reminders'], launched=self.st['launched'])
         choices = ([('reply', 'Porozmawiaj')] if self.talker is not None else []) + [('ok', 'OK')]
         return self._q(f'daily:{part}:{day}', day, 'daily', doc['head'], doc['text'], choices,
@@ -580,7 +595,7 @@ class WiseOne:
             q = self.current
             if q is not None and q['kind'] == 'talk':
                 if self._talk_stands(q, now):
-                    return q
+                    return self._reminder(now) or q
                 self.current = None
             elif q is not None and q['kind'] == 'remind':
                 if self._still_valid(q, now):
@@ -603,7 +618,7 @@ class WiseOne:
             if q is not None:
                 if q['kind'] == 'talk':
                     if self._talk_stands(q, now):
-                        return q
+                        return self._reminder(now) or q
                     self.current = None
                 elif not self._still_valid(q, now):
                     self.current = None
@@ -690,14 +705,18 @@ class WiseOne:
 
         self.spawn(work)
 
+    def _talk_show(self):
+        return float(self.sec.get('talk_show_min', 3)) * 60
+
     def _talk_stands(self, q, now):
-        """Her answer stays for talk_show_min minutes, with a proposal under it as long (then it is let go);
+        """Her answer stays for talk_show_min minutes, with a proposal under it for PROPOSAL_SHOW (then it is let go);
         the sentence she is thinking about, until the answer comes (a call that never returns is given up on
         a minute after its own time limit)."""
         if q.get('doing'):  # under way after a "Tak": what comes of it later is told by a note
             return now - self.shown_at <= 240
         if not q.get('wait'):
-            if now - self.shown_at <= q.get('show', float(self.sec.get('talk_show_min', 3)) * 60):
+            show = max(self._talk_show(), PROPOSAL_SHOW) if q.get('action') else self._talk_show()
+            if now - self.shown_at <= q.get('show', show):
                 return True
             self._let_go('expired', now)
             return False
@@ -795,9 +814,10 @@ class WiseOne:
         if 'task' in on:
             out.append('Projekty w Vikunji: ' + ', '.join(list(self._projects())[:60]) + '.')
         if 'task_close' in on:
-            tasks = self._tasks()
+            told = {x['id'] for rows in self.told_tasks(now) for x, _ in rows}  # with their dates, above
+            tasks = {tid: title for tid, title in self._tasks().items() if tid not in told}
             if tasks:
-                out.append('Otwarte zadania w Vikunji (do zamknięcia po numerze): '
+                out.append('Inne otwarte zadania w Vikunji (też do zamknięcia po numerze): '
                            + ', '.join(f'#{tid} „{actions.clean(title, 60)}”' for tid, title in list(tasks.items())[:20]) + '.'
                            + (f' Otwartych jest więcej ({len(tasks)}): zamkniesz też inne, gdy właściciel poda numer.'
                               if len(tasks) > 20 else ''))
@@ -857,9 +877,7 @@ class WiseOne:
             else:  # a reminder: it is only written down here
                 self._ran(said, r['text'], aid, self.execute_confirmed(a, aid, now=now, auto=True), now, r.get('mood'), note)
             return
-        if a and not self._trace('proposed', aid, now, kind=a['kind'], text=a['text'],
-                                 **{k: a[k] for k in ('more', 'project', 'repo', 'model', 'light', 'state', 'thread', 'task_id') if a.get(k)},
-                                 **({'due': a['at']} if 'at' in a else {})):
+        if a and not self._trace('proposed', aid, now, kind=a['kind'], **actions.traced(a)):
             a, why = None, 'nie mogę zapisać dziennika'
         if why:
             note = '\n'.join(x for x in (note, f'Tego nie zrobię: {why}.') if x)
@@ -981,11 +999,11 @@ class WiseOne:
         self._talk_q('', text, choices, now, head=actions.NAMES[kind], mood='happy' if ok else 'worried', link=link,
                      **({'show': 30} if ok else {}))
 
-    def _finish(self, aid, kind, ok, text, link=None, already_traced=False, **fields):
+    def _finish(self, aid, kind, ok, text, link=None, already_traced=False, unsure=False, **fields):
         """An action that took a while is over: written down, and said where the owner waits for it -- or as
         a note, when the bubble went on to something else."""
         now = self.clock()
-        if not already_traced and not self._trace('done' if ok else 'failed', aid, now, kind=kind, **fields):
+        if not already_traced and not self._trace('done' if ok else 'unknown' if unsure else 'failed', aid, now, kind=kind, **fields):
             text += NO_TRACE
         if self.current is not None and self.current.get('doing') == aid:
             self._told(kind, text, now, ok, link)
@@ -1008,7 +1026,7 @@ class WiseOne:
             self._told('remind', f'Nie zapisałam przypomnienia: {why}.', now, ok=False)
             return
         traced = self._trace('done', aid, now, kind='remind')
-        self._told('remind', f'Zapisane. Przypomnę {actions.when_exactly(a["at"], now)}.' + ('' if traced else NO_TRACE), now)
+        self._told('remind', f'Zapisane. Przypomnę na pulpicie {actions.when_exactly(a["at"], now)}.' + ('' if traced else NO_TRACE), now)
 
     def _do_task(self, a, aid, now):
         self._wait_for(aid, 'task', 'Dodaję do Vikunji…', now)
@@ -1027,7 +1045,7 @@ class WiseOne:
                 else:
                     self._finish(aid, 'task', False, f'Nie udało się dodać „{a["text"]}”: {r.get("error")}.'
                                  + (' Zadanie mogło jednak powstać: sprawdź w Vikunji, zanim dodasz je drugi raz.'
-                                    if r.get('unsure') else ''), error=r.get('error'))
+                                    if r.get('unsure') else ''), error=r.get('error'), unsure=bool(r.get('unsure')))
             self.log(f'piwnica-dashboard: wise one task: {"#" + str(r["id"]) if r.get("id") else r.get("error")}')
             if self.on_change:
                 self.on_change()
@@ -1049,7 +1067,7 @@ class WiseOne:
                     self._finish(aid, 'light', True, f'{"Zapalone" if on else "Zgaszone"}: {a["text"]}.')
                 else:
                     self._finish(aid, 'light', False, f'Nie udało się {"zapalić" if on else "zgasić"} „{a["text"]}”: {r["error"]}.'
-                                 + (' Polecenie mogło jednak dojść.' if r.get('sent') else ''), error=r['error'])
+                                 + (' Polecenie mogło jednak dojść.' if r.get('sent') else ''), error=r['error'], unsure=bool(r.get('sent')))
             self.log(f'piwnica-dashboard: wise one light {a["light"]} {a["state"]}: {r.get("error") or "ok"}')
             if self.on_change:
                 self.on_change()
@@ -1071,7 +1089,8 @@ class WiseOne:
                 else:
                     self._finish(aid, 'genesis_note', False,
                                  f'Nie udało się dopisać do Genesis ({a["project"]}): {r.get("error")}.'
-                                 + (' Notatka mogła jednak powstać.' if r.get('unsure') else ''), error=r.get('error'))
+                                 + (' Notatka mogła jednak powstać.' if r.get('unsure') else ''), error=r.get('error'),
+                                 unsure=bool(r.get('unsure')))
             self.log(f'piwnica-dashboard: wise one genesis_note {a["project"]}: {r.get("error") or "ok"}')
             if self.on_change:
                 self.on_change()
@@ -1085,8 +1104,8 @@ class WiseOne:
         now = self.clock() if now is None else now
         kind = a['kind']
         extra = {'where': where} if where else {}
-        if not already_traced and not self._trace('auto' if auto else 'yes', aid, now, kind=kind, text=a['text'],
-                                                  **({'model': a['model']} if 'model' in a else {}), **extra):
+        said = actions.traced(a) if auto else {k: a[k] for k in ('text', 'model') if k in a}
+        if not already_traced and not self._trace('auto' if auto else 'yes', aid, now, kind=kind, **said, **extra):
             return {'ok': False, 'message': 'Nie zrobiono: nie mogę zapisać dziennika.', 'can_undo': False}
         if kind == 'remind':
             with self.lock:
@@ -1102,7 +1121,7 @@ class WiseOne:
                     self._trace('failed', aid, now, kind=kind, error='state', **extra)
                     return {'ok': False, 'message': 'Nie zapisano przypomnienia: błąd zapisu stanu.', 'can_undo': False}
             self._trace('done', aid, now, kind=kind, **extra)
-            return {'ok': True, 'message': f'Przypomnienie zapisane na {actions.when_exactly(a["at"], now)}.',
+            return {'ok': True, 'message': f'Przypomnę na pulpicie {actions.when_exactly(a["at"], now)}.',
                     'can_undo': True, 'undo': {'kind': 'remind', 'id': aid, 'text': a['text']}}
         if kind == 'light':
             on = a['state'] == 'on'
@@ -1120,7 +1139,7 @@ class WiseOne:
                 self._trace('done', aid, now, kind=kind, light=a['light'], state=a['state'], **extra)
                 return {'ok': True, 'message': f'{"Zapalone" if on else "Zgaszone"}: {a["text"]}.',
                         'can_undo': True, 'undo': {'kind': 'light', 'light': a['light'], 'text': a['text'], 'state': prev}}
-            self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
+            self._trace('unknown' if r.get('sent') else 'failed', aid, now, kind=kind, error=r.get('error'), **extra)
             return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('sent')),
                     'message': f'Nie udało się przełączyć „{a["text"]}”: {r.get("error")}.'
                                + (' Polecenie mogło jednak dojść.' if r.get('sent') else '')}
@@ -1135,7 +1154,7 @@ class WiseOne:
                 return {'ok': True, 'message': f'Dodane do Vikunji: #{r["id"]} „{a["text"]}” ({a["project"]}).',
                         'link': r.get('link'), 'can_undo': True,
                         'undo': {'kind': 'task', 'task_id': r['id'], 'text': a['text']}}
-            self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
+            self._trace('unknown' if r.get('unsure') else 'failed', aid, now, kind=kind, error=r.get('error'), **extra)
             return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
                     'message': f'Nie udało się dodać do Vikunji: {r.get("error")}.'
                                + (' Zadanie mogło jednak powstać: sprawdź, zanim dodasz je drugi raz.' if r.get('unsure') else '')}
@@ -1160,7 +1179,7 @@ class WiseOne:
                 self._trace('done', aid, now, kind=kind, project=a['project'], **extra)
                 suffix = ' (notatki w Genesis nie da się cofnąć).' if auto else ''
                 return {'ok': True, 'message': f'Dopisane do Genesis ({a["project"]}): {a["text"]}{suffix}', 'can_undo': False}
-            self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
+            self._trace('unknown' if r.get('unsure') else 'failed', aid, now, kind=kind, error=r.get('error'), **extra)
             return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
                     'message': f'Błąd Genesis ({a["project"]}): {r.get("error")}.'
                                + (' Notatka mogła jednak powstać.' if r.get('unsure') else '')}
@@ -1183,7 +1202,7 @@ class WiseOne:
             if r.get('ok'):
                 self._trace('done', aid, now, kind=kind, thread=a['thread'], **extra)
                 return {'ok': True, 'message': f'Wysłano odpowiedź do wątku „{a["title"]}” ({a["project"]}).', 'can_undo': False}
-            self._trace('failed', aid, now, kind=kind, thread=a['thread'], error=r.get('error'), **extra)
+            self._trace('unknown' if r.get('unsure') else 'failed', aid, now, kind=kind, thread=a['thread'], error=r.get('error'), **extra)
             return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
                     'message': f'Nie udało się wysłać odpowiedzi do T3: {r.get("error")}.'
                                + (' Mogła jednak dojść.' if r.get('unsure') else '')}
@@ -1195,7 +1214,7 @@ class WiseOne:
             if r.get('ok'):
                 self._trace('done', aid, now, kind=kind, repo=a['full_name'], run_id=a['run_id'], **extra)
                 return {'ok': True, 'message': f'Ponowiono build {a["full_name"]} (#{a["run_id"]}).', 'can_undo': False}
-            self._trace('failed', aid, now, kind=kind, repo=a['full_name'], run_id=a['run_id'], error=r.get('error'), **extra)
+            self._trace('unknown' if r.get('unsure') else 'failed', aid, now, kind=kind, repo=a['full_name'], run_id=a['run_id'], error=r.get('error'), **extra)
             return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
                     'message': f'Nie udało się ponowić builda {a["full_name"]}: {r.get("error")}.'
                                + (' Mógł jednak ruszyć: zajrzyj do Forgejo.' if r.get('unsure') else '')}
@@ -1225,7 +1244,7 @@ class WiseOne:
                     self.save()
                 self._trace('done', aid, now, kind=kind, thread=r['thread'], **extra)
                 return {'ok': True, 'message': f'Ruszył wątek w T3 ({a["repo"]}, {spec["label"]}): „{a["text"]}”.', 'can_undo': False}
-            self._trace('failed', aid, now, kind=kind, error=r.get('error'), **extra)
+            self._trace('unknown' if r.get('unsure') else 'failed', aid, now, kind=kind, error=r.get('error'), **extra)
             return {'ok': False, 'can_undo': False, 'unsure': bool(r.get('unsure')),
                     'message': f'Nie udało się odpalić wątku w T3: {r.get("error")}.'
                                + (' Mógł jednak ruszyć: zajrzyj do T3.' if r.get('unsure') else '')}

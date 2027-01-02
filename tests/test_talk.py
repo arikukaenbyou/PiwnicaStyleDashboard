@@ -400,11 +400,38 @@ class TestFacts(Tmp):
         asked = []
         w = self.wise(front=lambda: asked.append(1) or 'Steam')
         w.feed(game=True)
-        self.assertEqual(talk.facts(w, NOON)[1], 'Właściciel właśnie gra.')
+        for found, said in ((('Przykład Gry', NOON - 3600), 'gra „Przykład Gry”, od dziś 11:00.'), (('', None), 'gra.'), (None, 'gra.')):
+            with mock.patch.object(talk.games, 'running', lambda found=found: found):
+                self.assertEqual(talk.facts(w, NOON)[1], f'Na komputerze działa {said} Widać sam proces: właściciel mógł od niej odejść.')
         self.assertEqual(asked, [])
         quiet = self.wise(front=lambda: asked.append(1) or 'Firefox', context=False)  # context = false: never asked
         self.assertEqual(talk.facts(quiet, NOON), ['Teraz: piątek 15.01.2027, godzina 12:00.'])
         self.assertEqual(asked, [])
+
+    def test_what_was_put_off_in_the_bubble_comes_last_and_is_marked(self):
+        w = self.wise(front=lambda: None)
+        vik = {'due': [{'id': 1, 'title': 'Rozliczenie', 'due': NOON - 86400, 'overdue': True},
+                       {'id': 2, 'title': 'Faktura', 'due': NOON + 3600, 'overdue': False}],
+               'candidates': [cand(), dict(cand(944), title='Inne')], 'error': None, 'at': NOON - 600}
+        w.feed(vik=vik)
+        w.hush('due:1', NOON - 86400, NOON + 86400)
+        w.hush('task:943', cand()['updated'], NOON + 86400)
+        self.assertEqual(talk.facts(w, NOON)[1:], [
+            'Terminy z Vikunji:', '- #2 „Faktura”: termin dziś 13:00',
+            '- #1 „Rozliczenie”: termin minął wczoraj 12:00 (odłożone w dymku)',
+            'Zadania z Vikunji gotowe do oddania agentowi:', '- #944 „Inne” (piwnica)',
+            '- #943 „Panel now” (piwnica) (odłożone w dymku)'])
+        vik['due'][0]['due'] = NOON - 3600  # another date: it may be asked about again
+        self.assertNotIn('Rozliczenie”: termin minął dziś 11:00 (odłożone', '\n'.join(talk.facts(w, NOON)))
+        w.feed(vik=dict(vik, error='No route to host'))  # the server is away: what she has is old, and says so
+        self.assertEqual(talk.facts(w, NOON)[1], 'Vikunja (zadania): brak świeżych danych, No route to host. '
+                                                 'To, co niżej, to ostatni odczyt: dziś 11:50.')
+
+    def test_what_is_urgent_and_how_old_a_failed_build_is(self):
+        self.assertEqual(talk.panel_facts({
+            'updates': {'items': [{'name': 'a', 'status': 'attention'}, {'name': 'b', 'status': 'critical', 'reason': 'pełny'}]},
+            'builds': {'items': [{'name': 'App', 'status': 'failure', 'ref': 'feat/x', 'age': 7200}]}}, NOON), [
+                'Homelab, do obejrzenia (2): PILNE: b (pełny); a.', 'Buildy: App: nie przeszedł (gałąź feat/x, dziś 10:00).'])
 
     def test_the_panels_she_reads(self):
         self.assertEqual(talk.panel_facts(PANELS, NOON), [

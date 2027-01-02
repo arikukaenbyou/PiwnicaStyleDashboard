@@ -169,6 +169,23 @@ class TestWiseOneRhythmAndVoiceCalibration(unittest.TestCase):
         w.feed(panels={}, t3={'items': [], 'working': 0}, vik={'due': [{'id': 3, 'title': 'Faktura', 'due': now[0] - 9, 'overdue': True}]})
         self.assertIn('Faktura', w.step()['text'])
 
+    def test_what_he_put_off_is_not_counted_again(self):
+        now = [at(2027, 1, 15, 8, 0)]
+        w = self._make(now)
+        w.feed(t3={'items': [], 'working': 0}, vik={'due': [{'id': 3, 'title': 'Faktura', 'due': now[0] - 9, 'overdue': True},
+                                                            {'id': 4, 'title': 'Umowa', 'due': now[0] - 9, 'overdue': True}]})
+        w.hush('due:3', now[0] - 9, now[0] + 86400)
+        text = w.step()['text']
+        self.assertIn('1 po terminie (#4 Umowa)', text)
+        self.assertNotIn('Faktura', text)
+        self.assertEqual(len(w.vik['due']), 2)  # only the plan leaves it out
+
+    def test_old_dates_are_said_to_be_old(self):
+        doc = rhythm.build('morning', at(2027, 1, 15, 9, 0), t3={'items': []}, vik={
+            'due': [{'id': 4, 'title': 'Umowa', 'due': 1, 'overdue': True}], 'error': 'No route to host'})
+        self.assertIn('#4 Umowa', doc['text'])
+        self.assertIn('Vikunja: brak świeżych danych', doc['text'])
+
     def test_a_plan_nobody_saw_comes_back(self):
         now = [at(2027, 1, 15, 8, 0)]
         w = self._make(now)

@@ -134,7 +134,7 @@ def build(part, now, t3=None, vik=None, panels=None, reminders=(), launched=()):
     fixed_today, top_now = _calendar_points(panels, now)
     updates, builds = _homelab_alerts(panels)
     unknown = [name for name, src, known in (('T3', t3, waiting or working), ('Vikunja', vik, due))
-               if src.get('error') and not known]
+               if src.get('error') and (not known or name == 'Vikunja')]  # old dates are shown, and said to be old
     unknown += [name for key, name in PANELS.items() if _blind((panels or {}).get(key))]
 
     if part == 'evening':

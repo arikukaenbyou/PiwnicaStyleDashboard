@@ -498,8 +498,8 @@ def cmd_wise_one(args, cfg):
         print(f'reminder {m["id"]} {wise_one.fmt_when(m["at"], now)}: {m["text"][:80]}')
     for x in w.st['launched'][-5:]:
         print(f'started  {x["task"]} {wise_one.fmt_when(x["at"], now)} on {x["model"]}: thread {x["thread"]}')
-    for d, what in w.journal.last(now):
-        print(f'action   {d.get("kind")} {wise_one.fmt_when(d["at"], now)}: {what}: {str(d.get("text"))[:60]}')
+    for d, end in w.journal.last(now):
+        print(f'action   {d.get("kind")} {wise_one.fmt_when(d["at"], now)}: {end["what"]}: {str(d.get("text"))[:60]}')
     return 0
 
 

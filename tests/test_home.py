@@ -28,7 +28,7 @@ class House(ThreadingHTTPServer):
         threading.Thread(target=self.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True).start()
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(BaseHTTPRequestHandler):  # deaf: how many orders the light does not hear (True = none at all)
     def log_message(self, *args):
         pass
 
@@ -48,7 +48,9 @@ class Handler(BaseHTTPRequestHandler):
             doc = list(h.lights.values())
         elif code == 200 and self.path.startswith('/api/services/light/turn_'):
             doc = []
-            if not h.deaf:
+            if h.deaf:
+                h.deaf = h.deaf if h.deaf is True else h.deaf - 1
+            else:
                 h.lights[body['entity_id']]['state'] = self.path.rsplit('_', 1)[1]
         elif code == 200:
             doc = {'state': h.lights[self.path.rsplit('/', 1)[1]]['state']}
@@ -116,6 +118,17 @@ class TestLights(AtHome):
         self.assertEqual(home.view(odd), [{'id': 'light.x', 'name': 'light.x', 'area': '', 'state': None}])
         for doc in (None, {}, 'x', 5):
             self.assertRaises(OSError, home.view, doc)
+
+    def test_an_order_that_got_lost_is_given_once_more(self):
+        self.house.deaf = 1
+        self.assertEqual(self.lights.turn('light.kuchnia', True), {'ok': True})
+        self.assertEqual(len(self.switched()), 2)
+        self.house.deaf = True
+        self.assertEqual(self.lights.turn('light.kuchnia', False), {'error': 'Home Assistant podaje stan „on”', 'sent': True})
+        self.assertEqual(len(self.switched()), 4)
+        slow = home.Lights(self.url, self.token, clock=lambda: self.now, sleep=lambda s: setattr(self, 'now', self.now + home.AGAIN))
+        self.assertIn('error', slow.turn('light.kuchnia', False))
+        self.assertEqual(len(self.switched()), 5)  # it took too long already: he is waiting
 
     def test_nothing_but_a_light_is_ever_switched(self):
         for odd in ('switch.piekarnik', 'all', 'light.all lights', 'light.a,switch.b', 'light.', 'light.x\n', '', None, ['light.x']):
@@ -230,7 +243,7 @@ class TestDoing(AtHome):
         w = self.make()
         w.answer(self.ask(w)['id'], 'no')
         self.ask(w)
-        self.now += 181
+        self.now += wo.PROPOSAL_SHOW + 1
         self.assertIsNone(w.owner_question())
         self.assertEqual((self.trail(), self.switched()), (['proposed', 'no', 'proposed', 'expired'], []))
 
@@ -242,7 +255,9 @@ class TestDoing(AtHome):
         q = w.step()
         self.assertEqual(q['text'], 'Nie udało się zapalić „Kuchnia Światło (Kuchnia)”: Home Assistant podaje stan „off”. '
                                     'Polecenie mogło jednak dojść.')
-        self.assertEqual((q['mood'], self.trail()), ('worried', ['proposed', 'yes', 'failed']))
+        self.assertEqual((q['mood'], self.trail()), ('worried', ['proposed', 'yes', 'unknown']))
+        self.assertEqual(len(self.switched()), 2)  # told twice, then given up
+        self.assertIn('nie wiadomo, czy się udało (Home Assistant podaje stan „off”)', w.choices(self.now)[-1])
 
     def test_the_lights_are_among_what_she_is_told(self):
         w = self.make()

@@ -21,6 +21,7 @@ STALE = 120  # s after which an old answer is not good enough to speak or act on
 PAUSE = 60  # s without asking after it failed: her answers must not wait for a house that is away
 MAX_LIGHTS = 80
 CHECKS = (0.4, 0.8, 1.5)  # s before each look whether the light has followed
+AGAIN = 8  # s within which a light that did not follow is told once more: radio loses an order now and then
 TEMPLATE = ("{% set ns = namespace(out=[]) %}{% for s in states.light %}{% set ns.out = ns.out + [{'id': s.entity_id, "
             "'name': s.name, 'area': area_name(s.entity_id), 'state': s.state}] %}{% endfor %}{{ ns.out | tojson }}")
 
@@ -112,9 +113,18 @@ class Lights:
 
     def turn(self, light, on):
         """Switches one light: {'ok': True} once Home Assistant says it is so; else {'error'} -- with 'sent' when the
-        order went out and the light has not followed, or nobody knows."""
+        order went out and the light has not followed, or nobody knows. One that is there and did not follow is told
+        a second time: on twice is still on."""
         if not isinstance(light, str) or not LIGHT.fullmatch(light):
             return {'error': 'to nie jest światło'}
+        t0 = self.clock()
+        r = self._turn(light, on)
+        if r.pop('ignored', False) and self.clock() - t0 < AGAIN:
+            r = self._turn(light, on)
+            r.pop('ignored', None)
+        return r
+
+    def _turn(self, light, on):
         want, state = 'on' if on else 'off', None
         if not read_token(self.token_file):
             return {'error': 'no token'}
@@ -136,4 +146,4 @@ class Lights:
             state = doc.get('state') if isinstance(doc, dict) else None
             if state == want:
                 return {'ok': True}
-        return {'error': f'Home Assistant podaje stan „{str(state)[:20]}”', 'sent': True}
+        return {'error': f'Home Assistant podaje stan „{str(state)[:20]}”', 'sent': True, 'ignored': state in ('on', 'off')}

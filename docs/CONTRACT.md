@@ -31,7 +31,7 @@ Test pilnuje też, że lista ścieżek `/api/` w tabeli niżej zgadza się z kod
 | `PUT /api/v1/projects/{id}/tasks` | Vikunja | jak wyżej, token z prawem tworzenia zadań | 10 s, treść odpowiedzi 15 s | od razu (gdy w `auto_actions`, z „Cofnij”) albo po kliknięciu „Tak”; bez ponawiania |
 | `POST /api/v1/tasks/{id}` | Vikunja | jak wyżej, token z prawem edycji zadań | 10 s, treść odpowiedzi 15 s | po potwierdzeniu zamknięcia zadania (`task_close`) albo po „Cofnij” dla nowo dodanego zadania; bez usuwania |
 | `POST /api/template` | Home Assistant | token długoterminowy: plik `[wise_one] ha_token_file` | 3 s, treść odpowiedzi 4 s | przed odpowiedzią w rozmowie na pulpicie, najwyżej raz na 20 s; po błędzie przerwa 60 s |
-| `POST /api/services/light/{service}` | Home Assistant | jak wyżej | jak wyżej | na prośbę właściciela: od razu (gdy `light` jest w `auto_actions`, z „Cofnij”) albo po kliknięciu „Tak”; bez ponawiania |
+| `POST /api/services/light/{service}` | Home Assistant | jak wyżej | jak wyżej | na prośbę właściciela: od razu (gdy `light` jest w `auto_actions`, z „Cofnij”) albo po kliknięciu „Tak”; ponawiane raz, gdy światło odpowiada, a stan się nie zmienił |
 | `GET /api/states/{entity_id}` | Home Assistant | jak wyżej | jak wyżej | do 3 razy po przełączeniu światła |
 | `GET /api/v1/repos/{full}/actions/runs` | Forgejo | plik `[builds] token_file`, inaczej `FORGEJO_API_KEY` (ze środowiska albo z `.env.local` instalacji afterlife) | 10 s | `[builds] interval`, 30 s |
 | `GET /api/v1/repos/{full}/actions/runs/{id}/jobs` | Forgejo | jak wyżej | 8 s | jak wyżej |
@@ -316,7 +316,7 @@ nie zdążyć przed tym czasem, nie robi się sama, tylko jest propozycją.
 | `rules` | tekst, do 12 000 znaków | ściąga aplikacji: jak działa i jak zapisywać jej akcje; trafia do promptu systemowego |
 | `context` | tekst, do 16 000 znaków | co pokazuje telefon; trafia do wiadomości jako dane. Bez modułu „Życie”: pilnuje tego aplikacja |
 | `model` | tekst | jeden z `models[].id`; puste = `model` ze statusu |
-| `voice` | bool (opcjonalne) | `true` w rozmowie głosowej: krótsze, naturalne odpowiedzi (1–2 zdania do przeczytania na głos) |
+| `voice` | bool (opcjonalne) | `true` w rozmowie głosowej: krótsze odpowiedzi do przeczytania na głos (1–2 zdania, bez numerów) i odgadywanie nazw przekręconych przez rozpoznawanie mowy |
 | `gameServers` | tablica (opcjonalne) | lista serwerów gier z `canRestart` z telefonu (pomijana dla tokenu stacji) |
 
 Dłuższy tekst jest przycinany. Historii rozmowy telefon nie wysyła: Wise One ma ją w swoim dzienniku, wspólnym
@@ -339,7 +339,9 @@ z pulpitem.
 
 `actions[]` to propozycje akcji w samej aplikacji, najwyżej 8. `autoActions[]` to drobne akcje z `[wise_one] auto_actions`
 (najwyżej 2 na odpowiedź, tylko spośród `light`, `remind`, `task`, `genesis_note`, `find_phone`) wykonane od razu z wynikiem od kodu
-i flagą `canUndo` (`genesis_note` zawsze `canUndo: false`, a gdy odpowiedź czytała strony WWW, notatka czeka na dotknięcie w `homeActions[]`). `POST /wise-one/undo` z `{"id": "<id>"}` cofa jedną taką
+i flagą `canUndo` (`genesis_note` zawsze `canUndo: false`, a gdy odpowiedź czytała strony WWW, notatka czeka na dotknięcie w `homeActions[]`).
+Prośba, której komputer nie może spełnić (nieznane światło, pora, która minęła), też jest w `autoActions[]`: dowolny rodzaj, `ok: false`
+i powód w `message`. Porażki telefon pokazuje, a w rozmowie głosowej także mówi. `POST /wise-one/undo` z `{"id": "<id>"}` cofa jedną taką
 akcję (przypomnienie usuwa ze stanu, światło wraca do poprzedniego stanu, nowe zadanie w Vikunji zamyka bez usuwania, `find_phone` przestaje dzwonić).
 `find_phone` dzwoni na zgubiony telefon poleceniem z `[wise_one] find_phone_command` (bez niego rodzaju nie ma na liście);
 z odpowiedzi modelu nic do polecenia nie trafia. Może go użyć także stacja.
