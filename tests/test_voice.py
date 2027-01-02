@@ -2,10 +2,13 @@ import http.server
 import io
 import os
 import socketserver
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 import wave
+from types import SimpleNamespace
 
 from piwnica_dashboard import voice
 
@@ -60,7 +63,7 @@ class TestWords(unittest.TestCase):
 class TestVoice(unittest.TestCase):
     def setUp(self):
         self.t, self.up, self.asked, self.procs, self.logged, self.on = 1000.0, True, [], [], [], True
-        self.seconds, self.broken = 3, None
+        self.seconds, self.broken, self.guard, self.guarded = 3, None, 0, []
 
     def voice(self, **sec):
         def speech(url, body, rate=0):
@@ -77,9 +80,15 @@ class TestVoice(unittest.TestCase):
 
         def sleep(s):
             self.t += s
+
+        def run(cmd, **kw):
+            self.guarded.append(cmd)
+            if isinstance(self.guard, Exception):
+                raise self.guard
+            return SimpleNamespace(returncode=self.guard)
         return voice.Voice(dict({'voice_url': 'http://127.0.0.1:1', 'quiet_hours': []}, **sec), on=lambda: self.on,
                            log=self.logged.append, speech=speech, alive=lambda url: self.up, popen=popen, which=lambda n: '/usr/bin/' + n,
-                           clock=lambda: self.t, sleep=sleep)
+                           clock=lambda: self.t, sleep=sleep, run=run)
 
     def run_jobs(self, v):
         while not v.jobs.empty():
@@ -179,6 +188,53 @@ class TestVoice(unittest.TestCase):
         v.release()
         self.run_jobs(v)
         self.assertEqual((len(self.procs), self.procs[1].ended), (2, 1))
+
+    def guarded_voice(self):
+        self.up = False
+        v = self.voice(voice_command=['glos'], voice_guard=['~/straznik', '--cicho'])
+        start = v.popen
+        v.popen = lambda cmd, **kw: (setattr(self, 'up', True), start(cmd, **kw))[1]
+        return v
+
+    def say(self, v):
+        v.say('To jest pierwsze zdanie. To jest drugie zdanie.')
+        self.run_jobs(v)
+
+    def test_a_busy_graphics_card_leaves_her_without_a_voice_until_it_is_free(self):
+        v, self.guard = self.guarded_voice(), 2
+        v.wake()
+        self.run_jobs(v)
+        self.say(v)
+        self.assertEqual((self.procs, self.asked, v.clips.qsize()), ([], [], 0))
+        self.assertEqual(self.guarded, [[os.path.expanduser('~/straznik'), '--cicho']])  # once, not for every sentence
+        self.t += voice.GUARD_AGAIN + 1
+        self.say(v)
+        self.assertEqual((len(self.guarded), len(self.logged), v.error), (2, 1, None))  # no trouble, and told once
+        self.t += voice.GUARD_AGAIN + 1
+        self.guard = 0
+        self.say(v)
+        self.assertEqual(([p.cmd for p in self.procs], len(self.asked)), ([['glos']], 2))
+        self.say(v)
+        self.assertEqual(len(self.guarded), 3)  # her own server runs: nobody is asked
+
+    def test_a_guard_that_cannot_tell_is_a_no_and_it_is_said(self):
+        for guard, why in ((subprocess.TimeoutExpired('x', 10), 'did not answer in 10 s'), (FileNotFoundError('straznik'), 'straznik'),
+                           (1, 'ended with 1')):
+            v, self.guard = self.guarded_voice(), guard
+            self.say(v)
+            self.assertIn(why, v.error)
+            self.assertEqual(self.procs, [])
+        self.guard = 2
+        self.t += voice.GUARD_AGAIN + 1
+        self.say(v)
+        self.assertIsNone(v.error)
+
+    def test_a_real_command_as_the_guard(self):
+        v = self.voice(voice_command=['glos'])
+        v.run = subprocess.run
+        for code in (2, 0):
+            v.sec['voice_guard'], v.busy_until = [sys.executable, '-c', f'raise SystemExit({code})'], 0
+            self.assertIs(v._card_free(), code == 0)
 
     def test_trouble_is_said_once_and_goes_with_the_next_success(self):
         self.up = False
