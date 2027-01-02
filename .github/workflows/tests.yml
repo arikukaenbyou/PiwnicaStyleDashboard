@@ -1,5 +1,16 @@
 name: tests
-on: [push, pull_request, workflow_dispatch]
+# push tylko dla main i tagów: gałąź robocza z PR-em dostawała dwa identyczne przebiegi (push + pull_request).
+# Selekcja w scripts/affected_tests.py uruchamia tylko dotknięte moduły testowe; pełny bieg przy zmianie
+# plików globalnych, ręcznie lub co 5. / większe wydanie (vX.0.0, vX.{5k}.0, vX.Y.{5k}).
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -7,10 +18,50 @@ jobs:
     # nodejs: actions/checkout to akcja JS -- GitHub montuje node do kontenera sam,
     # runner Forgejo nie, więc musi być w obrazie.
     steps:
-      - name: Dependencies
-        run: pacman -Syu --noconfirm --needed python python-numpy python-cairo python-gobject gtk3 git nodejs
+      - name: Base tools (git, node, python)
+        run: pacman -Sy --noconfirm --needed git nodejs python
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Select affected tests
+        id: zakres
+        env:
+          ZDARZENIE: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BAZA_PR: ${{ github.base_ref }}
+        run: |
+          set -uo pipefail
+          pelny() {
+            python scripts/affected_tests.py --env --full --ref "$REF" </dev/null | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "$ZDARZENIE" = workflow_dispatch ]; then pelny; fi
+          zmienione=""
+          if [ "$ZDARZENIE" = pull_request ] && [ -n "$BAZA_PR" ]; then
+            git fetch -q --depth=1 origin "$BAZA_PR" || pelny
+            zmienione="$(git -c core.quotePath=false diff --no-renames --name-only FETCH_HEAD HEAD)" || pelny
+          elif [ "$ZDARZENIE" = push ] && git rev-parse -q --verify HEAD^1 >/dev/null; then
+            zmienione="$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD)" || pelny
+          else
+            pelny
+          fi
+          printf '%s\n' "$zmienione" | python scripts/affected_tests.py --env --ref "$REF" | tee -a "$GITHUB_OUTPUT"
+      - name: Dependencies (GTK/Cairo/NumPy)
+        if: steps.zakres.outputs.kod != 'false'
+        run: pacman -Syu --noconfirm --needed python-numpy python-cairo python-gobject gtk3
       - name: Unit tests (fake /proc and /sys, no display)
-        run: python -m unittest discover -s tests -t . -v
+        if: steps.zakres.outputs.kod != 'false' && (steps.zakres.outputs.full == 'true' || steps.zakres.outputs.test_count != '0')
+        env:
+          FULL: ${{ steps.zakres.outputs.full }}
+          TEST_FILES: ${{ steps.zakres.outputs.test_files }}
+        run: |
+          if [ "$FULL" = true ]; then
+            python -m unittest discover -s tests -t . -v
+          else
+            echo "Dotknięte testy: $TEST_FILES"
+            # shellcheck disable=SC2086
+            python -m unittest $TEST_FILES -v
+          fi
       - name: Render a demo frame
+        if: steps.zakres.outputs.render == 'true'
         run: python -m piwnica_dashboard screenshot --demo --holdout examples/orin/holdout-1200x1920.png /tmp/frame.png
