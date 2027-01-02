@@ -111,6 +111,48 @@ class TestWindows(unittest.TestCase):
         props['0x2'] = 'WM_CLASS(STRING) = "chromium", "Chromium"\n_NET_WM_STATE(ATOM) = \n_NET_WM_NAME(UTF8_STRING) = "Docs - Chromium"\n'
         self.assertFalse(media.window_watching(run=fake_run))
 
+    def test_an_open_streaming_tab_is_not_watching_until_the_browser_plays(self):
+        tab = ('WM_CLASS(STRING) = "chromium", "Chromium"\n_NET_WM_STATE(ATOM) = \n'
+               '_NET_WM_NAME(UTF8_STRING) = "Jellyfin - Chromium"\n')
+        run = lambda cmd, **kw: SimpleNamespace(stdout='window id # 0x1' if '-root' in cmd else tab)  # noqa: E731
+        d = fake_proc(['/usr/bin/python3'])
+        self.addCleanup(shutil.rmtree, d, True)
+        chromium = lambda status: lambda: [('org.mpris.MediaPlayer2.chromium.instance1', status, {'xesam:title': 'x'})]  # noqa: E731
+        self.assertFalse(media.watching(proc=d, players=lambda: [], run=run))
+        self.assertFalse(media.watching(proc=d, players=chromium('Paused'), run=run))
+        self.assertTrue(media.watching(proc=d, players=chromium('Playing'), run=run))
+        # the same for Jellyfin installed as an app, which is a browser window too
+        self.assertFalse(media.is_media_window(['jellyfin.example', 'chromium'], set(), 'Home', playing=False))
+        self.assertTrue(media.is_media_window(['chromium'], {'_NET_WM_STATE_FULLSCREEN'}, 'x', playing=False))
+
+    def test_a_player_paused_over_mpris_is_not_watching(self):
+        d = fake_proc(['/usr/bin/vlc', 'film.mkv'])
+        self.addCleanup(shutil.rmtree, d, True)
+        win = 'WM_CLASS(STRING) = "vlc", "vlc"\n_NET_WM_NAME(UTF8_STRING) = "film - VLC"\n'
+        run = lambda cmd, **kw: SimpleNamespace(stdout='window id # 0x1' if '-root' in cmd else win)  # noqa: E731
+        vlc = lambda status: lambda: [('org.mpris.MediaPlayer2.vlc', status, {})]  # noqa: E731
+        self.assertFalse(media.watching(proc=d, players=vlc('Paused'), run=run))
+        self.assertTrue(media.watching(proc=d, players=vlc('Playing'), run=run))
+        self.assertTrue(media.watching(proc=d, players=lambda: [], run=run))  # says nothing: it may well play
+
+    def test_only_browsers_and_players_are_asked_again(self):
+        props = {'0x1': 'WM_CLASS(STRING) = "kitty", "kitty"\n', '0x2': 'WM_CLASS(STRING) = "firefox", "firefox"\n'}
+        asked, listed = [], ['0x1, 0x2']
+
+        def run(cmd, **kw):
+            if '-root' in cmd:
+                return SimpleNamespace(stdout=f'window id # {listed[0]}')
+            asked.append(cmd[2])
+            return SimpleNamespace(stdout=props.get(cmd[2], ''))
+
+        classes = {}
+        for _ in range(3):
+            self.assertFalse(media.window_watching(run, classes=classes))
+        self.assertEqual(asked, ['0x1', '0x2', '0x2', '0x2'])
+        listed[0] = '0x2'  # closed: its number may be given to another window
+        media.window_watching(run, classes=classes)
+        self.assertEqual(list(classes), ['0x2'])
+
     def test_watching_combines_all_checks(self):
         d = fake_proc(['/usr/bin/python3'])
         self.addCleanup(shutil.rmtree, d, True)

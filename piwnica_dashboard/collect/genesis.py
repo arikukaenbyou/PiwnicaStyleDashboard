@@ -2,8 +2,8 @@
 
 Pure logic, no GTK. Read-only snapshot (`genesis status` + `genesis topic list`, cached 60 s) gives Wise One
 a shared map of every project across machines, independent of which LLM answers. `topic_show()` fetches the
-last notes of a specific topic mentioned in the owner's sentence; `add_note()` writes a note only after the
-owner's explicit confirmation click/tap.
+last notes of a specific topic mentioned in the owner's sentence; `add_note()` writes a note the owner asked
+for (actions.py: at once, or after a click when [wise_one] auto_actions does not name it).
 """
 import re
 import subprocess
@@ -11,12 +11,15 @@ import threading
 import time
 
 from ..triage import program
+from .afterlife import iso
 
 CACHE_TTL = 60  # s between read-only refreshes of status + topic list
+STALE = 600  # s after which an old snapshot is not good enough to answer from while a new one is fetched
 FAIL_TTL = 120  # s cooldown after an error (e.g. offline server)
 SHOW_TTL = 60
 SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,60}$')
 TOPIC_LINE_RE = re.compile(r'^([a-z0-9][a-z0-9-]{0,60})\s+\((\d+)\)\s+(\S+)\s+(.*)$')
+NOTE_RE = re.compile(r'^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s*(.*)$')
 NOTE_MAX = 400
 
 
@@ -48,10 +51,26 @@ def parse_topics(stdout):
     return out
 
 
+def local(stamp):
+    """'02.01 00:03', the local time of an ISO stamp of the server; '' for anything else."""
+    at = iso(stamp)
+    return time.strftime('%d.%m %H:%M', time.localtime(at)) if at else ''
+
+
 def parse_show(stdout, limit=4):
-    """Last `limit` timestamped lines from `genesis topic show <topic>`."""
-    rows = [ln.strip() for ln in (stdout or '').splitlines() if ln.strip() and not ln.startswith('genesis-gate:')]
-    return [r[:260] for r in rows[-limit:]]
+    """The last `limit` notes of `genesis topic show <topic>`, one line each. A note starts with its time; the
+    lines after it, to the next time, belong to it."""
+    notes = []
+    for raw in (stdout or '').splitlines():
+        line = ' '.join(raw.split())
+        if not line or line.startswith('genesis-gate:'):
+            continue
+        m = NOTE_RE.match(line)
+        if m or not notes:
+            notes.append(f'{local(m.group(1))} {m.group(2)}' if m else line)
+        else:
+            notes[-1] += ' ' + line
+    return [n[:260] for n in notes[-limit:]]
 
 
 class Genesis:
@@ -88,7 +107,7 @@ class Genesis:
         tp_out, tp_err = self._exec(['topic', 'list'])
         if st_err and tp_err:
             with self.lock:
-                res = {'sessions': self.cached['sessions'], 'topics': self.cached['topics'], 'error': st_err}
+                res = dict(self.cached, error=st_err)
                 self.cached, self.retry_at = res, now + FAIL_TTL
                 return dict(res)
         with self.lock:
@@ -96,13 +115,17 @@ class Genesis:
                 'sessions': parse_status(st_out) if not st_err else self.cached['sessions'],
                 'topics': parse_topics(tp_out) if not tp_err else self.cached['topics'],
                 'error': None,
+                # each with its own age: one of the two commands may fail for hours
+                'sessions_at': now if not st_err else self.cached.get('sessions_at'),
+                'topics_at': now if not tp_err else self.cached.get('topics_at'),
             }
             self.cached, self.at, self.retry_at = res, now, 0.0
             return dict(res)
 
     def snapshot(self, background=False):
         """{'sessions': [...], 'topics': [...], 'error': str|None}; cached for CACHE_TTL s.
-        When `background=True` and a warm snapshot exists, returns it at once and refreshes on a daemon thread."""
+        When `background=True` and a snapshot of the last STALE s exists, returns it at once and refreshes on a
+        daemon thread."""
         now = self.clock()
         start_bg = False
         with self.lock:
@@ -110,7 +133,7 @@ class Genesis:
                 return dict(self.cached)
             if self.retry_at and now < self.retry_at:
                 return dict(self.cached)
-            if background and self.at:
+            if background and self.at and now - self.at < STALE:
                 if not self._refreshing:
                     self._refreshing = True
                     start_bg = True
@@ -135,7 +158,7 @@ class Genesis:
         return self._refresh()
 
     def topic_names(self):
-        return [t['topic'] for t in self.snapshot()['topics']]
+        return [t['topic'] for t in self.snapshot(background=True)['topics']]
 
     def show(self, topic):
         """Last few notes of `topic`, cached SHOW_TTL s."""
@@ -164,10 +187,10 @@ class Genesis:
         if not body:
             return {'error': 'pusta notatka'}
         _, err = self._exec(['topic', 'note', slug, body], timeout=10)
-        if err:
-            return {'error': err}
+        if err:  # out of time: the note may be there all the same
+            return dict({'error': err}, **({'unsure': True} if err.startswith('TimeoutExpired') else {}))
         with self.lock:
-            self.at = 0.0  # refresh next time so the new note is visible immediately
+            self.at = 0.0  # refreshed next time: the new note is there at once
             self.shows.pop(slug, None)
         return {'ok': True, 'topic': slug}
 
@@ -194,14 +217,21 @@ def facts(gen, said='', background=True):
         return []
     snap = gen.snapshot(background=background)
     out = []
+
+    def old(key):
+        """What is too old to pass for now says since when it is known."""
+        at = snap.get(key)
+        return (time.strftime(', STARE DANE: stan z %d.%m %H:%M, nowszych nie ma', time.localtime(at))
+                if at and gen.clock() - at >= STALE else '')
     if snap.get('error') and not snap['sessions'] and not snap['topics']:
         return [f'Genesis (koordynacja projektów): brak danych ({snap["error"]}).']
     if snap['sessions']:
-        out.append('Genesis — aktywne i bezczynne sesje agentów (wszystkie komputery):')
+        out.append('Genesis — aktywne i bezczynne sesje agentów (wszystkie komputery' + old('sessions_at') + '):')
         out += [f'- {s}' for s in snap['sessions'][:10]]
     if snap['topics']:
-        out.append('Genesis — ostatni stan wątków projektowych:')
-        out += [f'- {t["topic"]}: {t["summary"]}' for t in snap['topics'][:12]]
+        out.append('Genesis — ostatni stan wątków projektowych' + (f' ({late[2:]})' if (late := old('topics_at')) else '') + ':')
+        out += [f'- {t["topic"]}' + (f' ({local(t["at"])})' if local(t["at"]) else '') + f': {t["summary"]}'
+                for t in snap['topics'][:12]]
         for slug in mentioned_topics(said, snap['topics']):
             rows = gen.show(slug)
             if rows:

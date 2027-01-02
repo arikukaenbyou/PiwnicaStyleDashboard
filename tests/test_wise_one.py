@@ -4,6 +4,8 @@ import shutil
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 from piwnica_dashboard import wise_one as wo
 
@@ -594,6 +596,21 @@ class TestWiseOne(unittest.TestCase):
             doc = json.load(f)
         self.assertEqual(sorted(doc['quiet']), ['t3:th1'])
         self.assertEqual(w.status(), {'asking': None, 'scheduled': 0, 'error': None})
+
+
+class TestSendThread(unittest.TestCase):
+    def test_an_id_with_a_percent_sign_goes_through_and_an_option_does_not(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append((cmd[1:], kw['input']))
+            return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+
+        with mock.patch.object(wo.triage_mod, 'program', lambda t3: '/usr/bin/t3'):
+            self.assertEqual(wo.send_thread('thread%3A42', 'Dalej', run=run), {'ok': True, 'thread': 'thread%3A42'})
+            for bad in ('--help', '', 'a b', None):
+                self.assertIn('error', wo.send_thread(bad, 'Dalej', run=run))
+        self.assertEqual(calls, [(['thread', 'send', 'thread%3A42', '-', '--json'], 'Dalej')])
 
 
 if __name__ == '__main__':

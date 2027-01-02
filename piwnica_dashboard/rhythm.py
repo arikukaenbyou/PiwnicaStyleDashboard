@@ -1,8 +1,8 @@
 """Wise One's daily rhythm: a morning plan and an evening wrap-up from the data the dashboard already has.
 
 Pure logic, no GTK. Built from T3 Code threads, Vikunja deadlines, the companion "co teraz" calendar points,
-reminders, today's launched threads and homelab / build alerts. At most once each morning and once each
-evening; wise_one.py keeps the dates in its state file so a restart never repeats a summary.
+reminders, today's launched threads and homelab / build alerts. Once each morning and once each evening, when
+the owner has clicked it; wise_one.py keeps the dates in its state file so a restart never repeats a summary.
 """
 import time
 
@@ -10,6 +10,7 @@ from .collect.afterlife import iso
 
 DEFAULT_MORNING = [8, 12]
 DEFAULT_EVENING = [20, 23]
+PANELS = {'now': 'kalendarz', 'builds': 'buildy', 'updates': 'aktualizacje'}  # what of the panels a plan is made from
 
 
 def _clean(value, limit=80):
@@ -29,10 +30,12 @@ def _is_today(ts, now):
     return isinstance(ts, (int, float)) and not isinstance(ts, bool) and _day(ts) == _day(now)
 
 
+def _form(n, one, few, many):
+    return one if n == 1 else few if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else many
+
+
 def _plural(n, one, few, many):
-    if n == 1:
-        return f'1 {one}'
-    return f'{n} {few}' if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else f'{n} {many}'
+    return f'{n} {_form(n, one, few, many)}'
 
 
 def in_window(now, window):
@@ -45,16 +48,22 @@ def in_window(now, window):
     return (a <= h < b) if a < b else (h >= a or h < b) if a > b else False
 
 
+def day_of(now, window):
+    """The day a window belongs to: after midnight, one that began in the evening is still yesterday's."""
+    a, b = (int(v) for v in window)
+    return _day(now - 86400) if a > b and time.localtime(now).tm_hour < b else _day(now)
+
+
 def due_part(now, sec, done):
-    """'morning', 'evening', or None when rhythm is off, outside its hours, or already shown today."""
+    """('morning' or 'evening', its day), or None when rhythm is off, outside its hours, or already answered."""
     if not sec.get('rhythm', False):
         return None
-    today = _day(now)
     done = done if isinstance(done, dict) else {}
     for part, key, default in (('morning', 'rhythm_morning', DEFAULT_MORNING),
                                ('evening', 'rhythm_evening', DEFAULT_EVENING)):
-        if in_window(now, sec.get(key, default)) and done.get(part) != today:
-            return part
+        window = sec.get(key, default)
+        if in_window(now, window) and done.get(part) != day_of(now, window):
+            return part, day_of(now, window)
     return None
 
 
@@ -99,6 +108,18 @@ def _homelab_alerts(panels):
     return updates, builds
 
 
+def _blind(panel):
+    """A panel that is set up and could not look: its server is away. What it had before stays in it, so that
+    proves nothing; the builds say it in each repository's row."""
+    return isinstance(panel, dict) and (panel.get('error') not in (None, '', 'no token') or any(
+        isinstance(i, dict) and i.get('status') == 'error' for i in panel.get('items') or ()))
+
+
+def loading(panels):
+    """Is one of the panels a plan is made from still waiting for its first answer?"""
+    return any((panels.get(key) or {}).get('error') == 'connecting…' for key in PANELS) if isinstance(panels, dict) else False
+
+
 def build(part, now, t3=None, vik=None, panels=None, reminders=(), launched=()):
     """Morning plan or evening wrap-up: {'head', 'text', 'say', 'mood'}."""
     t3 = t3 if isinstance(t3, dict) else {}
@@ -112,13 +133,16 @@ def build(part, now, t3=None, vik=None, panels=None, reminders=(), launched=()):
                         and float(r.get('at') or 0) >= now - 60), key=lambda r: float(r['at']))
     fixed_today, top_now = _calendar_points(panels, now)
     updates, builds = _homelab_alerts(panels)
+    unknown = [name for name, src, known in (('T3', t3, waiting or working), ('Vikunja', vik, due))
+               if src.get('error') and not known]
+    unknown += [name for key, name in PANELS.items() if _blind((panels or {}).get(key))]
 
     if part == 'evening':
-        return _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds)
-    return _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_now, updates, builds)
+        return _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds, unknown)
+    return _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_now, updates, builds, unknown)
 
 
-def _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_now, updates, builds):
+def _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_now, updates, builds, unknown=()):
     lines, spoken = [], []
 
     if fixed_today:
@@ -162,7 +186,7 @@ def _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_n
                       else f'W T3 {_plural(len(waiting), "wątek czeka", "wątki czekają", "wątków czeka")} '
                            f'w projekcie {projs[0]}.')
     elif working:
-        lines.append(f'T3: w tle działa {_plural(working, "wątek", "wątki", "wątków")}.')
+        lines.append(f'T3: w tle {_form(working, "działa", "działają", "działa")} {_plural(working, "wątek", "wątki", "wątków")}.')
 
     if updates or builds:
         parts, sp = [], []
@@ -178,13 +202,16 @@ def _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_n
         lines.append('Homelab: ' + '; '.join(parts) + '.')
         spoken.append('W homelabie: ' + ', '.join(sp) + '.')
 
+    if unknown:  # what nobody could look at is not "all clear"
+        lines.append(f'{", ".join(unknown)}: brak świeżych danych.')
+        spoken.append(f'Nie mam teraz świeżych danych z: {", ".join(unknown)}.')
     if not lines:
         text = 'Dzień dobry! Dziś czysto — bez zaległych terminów, czekających wątków ani alertów.'
         return {'head': 'Plan na dziś', 'text': text, 'say': text, 'mood': 'happy'}
 
     mood = 'worried' if overdue or any(u.get('status') == 'critical' for u in updates) or builds else 'happy'
     return {'head': 'Plan na dziś', 'text': '\n'.join(lines),
-            'say': 'Dzień dobry! Plan na dziś. ' + ' '.join(spoken[:5]), 'mood': mood}
+            'say': 'Dzień dobry! Plan na dziś. ' + ' '.join(spoken[:6]), 'mood': mood}
 
 
 def _started(n):
@@ -193,7 +220,7 @@ def _started(n):
     return f'ruszyły {n} wątki' if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else f'ruszyło {n} wątków'
 
 
-def _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds):
+def _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds, unknown=()):
     lines, spoken = [], []
     done_today = [x for x in (launched or ()) if isinstance(x, dict) and _is_today(x.get('at'), now)]
     if done_today:
@@ -222,12 +249,16 @@ def _evening(now, waiting, working, overdue, due_today, rem_today, launched, upd
         lines.append('Wisi jeszcze: ' + '; '.join(hanging_lines) + '.')
         spoken.append('Wisi jeszcze: ' + ', '.join(hanging_say) + '.')
     elif working:
-        lines.append(f'W T3 nadal działa {_plural(working, "wątek", "wątki", "wątków")}.')
-        spoken.append(f'W T3 pracuje jeszcze {_plural(working, "wątek", "wątki", "wątków")}.')
-    else:
+        threads = _plural(working, 'wątek', 'wątki', 'wątków')
+        lines.append(f'W T3 nadal {_form(working, "działa", "działają", "działa")} {threads}.')
+        spoken.append(f'W T3 {_form(working, "pracuje", "pracują", "pracuje")} jeszcze {threads}.')
+    elif not unknown:
         lines.append('Wszystko pilne na dziś wygląda na domknięte.')
         spoken.append('Wszystko pilne na dziś wygląda na domknięte.')
 
+    if unknown:
+        lines.append(f'{", ".join(unknown)}: brak świeżych danych.')
+        spoken.append(f'Nie mam teraz świeżych danych z: {", ".join(unknown)}.')
     closing = 'Co dziś domykamy, a co przerzucamy na jutro?'
     lines.append(closing)
     spoken.append(closing)

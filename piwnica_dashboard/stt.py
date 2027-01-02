@@ -8,17 +8,17 @@ and are unlinked right away.
 import json
 import os
 import subprocess
+import tempfile
 import threading
 import time
 
 from .private import write_bytes
 
-DEFAULT_PYTHON = '/mnt/nvme/ai/stt-venv/bin/python3'
-DEFAULT_MODELS = '/mnt/nvme/ai/stt-models'
 DEFAULT_PROMPT = (
     'Wise One, Vikunja, Genesis, T3 Code, Piwnica, Home Assistant, Sonnet, Opus, Neon, Proxmox, Luneta, Forgejo.'
 )
 AUDIO_MAX = 4 * 1024 * 1024  # 4 MiB (~2 min of 16 kHz mono WAV)
+START_MAX, REPLY_MAX = 45, 50  # s for loading the model and for one clip: together under the phone's 100 s
 
 _WORKER_CODE = """\
 import json, sys, time
@@ -37,9 +37,6 @@ for line in sys.stdin:
         t0 = time.time()
         segs, _ = m.transcribe(req['path'], language='pl', vad_filter=True, initial_prompt=prompt)
         text = ' '.join(s.text.strip() for s in segs).strip()
-        if not text:
-            segs, _ = m.transcribe(req['path'], language='pl', vad_filter=False, initial_prompt=prompt)
-            text = ' '.join(s.text.strip() for s in segs).strip()
         out = {'ok': True, 'text': text, 'ms': round((time.time() - t0) * 1000)}
     except Exception as e:
         out = {'ok': False, 'error': f'{type(e).__name__}: {e}'[:160]}
@@ -58,95 +55,127 @@ class Transcriber:
     def __init__(self, sec=None, popen=subprocess.Popen, clock=time.time, log=print, env=os.environ):
         self.sec = sec or {}
         self.popen, self.clock, self.log, self.env = popen, clock, log, env
-        self.lock = threading.Lock()
-        self.proc = None
+        self.lock = threading.Lock()  # one clip at a time; held while the worker thinks
+        self.proc = None  # taken and given up under `swap` only, so that release() never waits for a clip
+        self.swap = threading.Lock()
+        self.ready = False
         self.used = 0.0
         self.timer = None
         self.closed = False
 
     def _python(self):
-        cfg = os.path.expanduser(str(self.sec.get('stt_python') or DEFAULT_PYTHON))
+        cfg = os.path.expanduser(str(self.sec.get('stt_python') or ''))
         return cfg if os.path.isfile(cfg) and os.access(cfg, os.X_OK) else None
 
     def _models_dir(self):
-        return os.path.expanduser(str(self.sec.get('stt_models_dir') or DEFAULT_MODELS))
+        return os.path.expanduser(str(self.sec.get('stt_models_dir') or ''))
 
     def available(self):
         return bool(self.sec.get('stt', True)) and self._python() is not None and os.path.isdir(self._models_dir())
 
+    def _ask(self, p, limit, line=None):
+        """Writes `line` to the worker and reads its one-line answer, {} when there is none. A worker that says
+        nothing for `limit` seconds is killed, which also ends the reading."""
+        timer = threading.Timer(limit, p.kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            if line is not None:
+                p.stdin.write(line + '\n')
+                p.stdin.flush()
+            doc = json.loads(p.stdout.readline() or '{}')
+        except (OSError, ValueError):
+            return {}
+        finally:
+            timer.cancel()
+        return doc if isinstance(doc, dict) else {}
+
     def _ensure_worker(self):
-        if self.proc is not None and self.proc.poll() is None:
-            return None
+        """(worker, None) or (None, why not)."""
+        p = self.proc
+        if p is not None and self.ready and p.poll() is None:
+            return p, None
+        self._stop()
         py = self._python()
         if not py:
-            return 'brak środowiska STT na tym komputerze'
+            return None, 'brak środowiska STT na tym komputerze'
         env = dict(self.env, HF_HOME=self._models_dir(), OMP_NUM_THREADS=str(int(self.sec.get('stt_threads', 8))))
         model = str(self.sec.get('stt_model') or 'medium')
         threads = str(int(self.sec.get('stt_threads', 8)))
         prompt = str(self.sec.get('stt_prompt') or DEFAULT_PROMPT)
-        try:
-            p = self.popen([py, '-u', '-c', _WORKER_CODE, model, threads, prompt],
-                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           text=True, env=env, start_new_session=True)
-        except OSError as e:
-            return f'nie mogę uruchomić STT: {e}'
-        line = p.stdout.readline()
-        try:
-            doc = json.loads(line) if line else None
-        except ValueError:
-            doc = None
-        if not isinstance(doc, dict) or not doc.get('ready'):
-            err = ''
+        with tempfile.TemporaryFile() as err:  # a pipe nobody reads would fill up and stop the worker
             try:
-                p.terminate()
-                err = (p.stderr.read() or '').strip()[-140:]
-            except OSError:
-                pass
-            return f'silnik STT nie wstał: {err or "brak odpowiedzi"}'
-        self.proc = p
+                with self.swap:
+                    if self.closed:
+                        return None, 'STT zamyka się'
+                    p = self.proc = self.popen([py, '-u', '-c', _WORKER_CODE, model, threads, prompt],
+                                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                               text=True, env=env, start_new_session=True)
+            except OSError as e:
+                return None, f'nie mogę uruchomić STT: {e}'
+            if not self._ask(p, START_MAX).get('ready'):
+                self._stop(p)
+                err.seek(0)
+                why = err.read().decode(errors='replace').strip()[-140:]
+                return None, f'silnik STT nie wstał: {why or "brak odpowiedzi"}'
+        with self.swap:
+            if self.proc is not p:  # let go while it was loading: a game, or the dashboard closes
+                return None, 'STT zostało zwolnione'
+            self.ready = True
         self.log(f'piwnica-dashboard: stt worker ready ({model})')
-        return None
+        return p, None
+
+    def _idle_s(self):
+        return max(30.0, float(self.sec.get('stt_idle_min', 10)) * 60.0)
 
     def _arm_idle(self):
-        if self.timer is not None:
-            self.timer.cancel()
-        idle_s = max(30.0, float(self.sec.get('stt_idle_min', 10)) * 60.0)
-        t = threading.Timer(idle_s, self._idle_check)
+        t = threading.Timer(self._idle_s(), self._idle_check)
         t.daemon = True
+        with self.swap:
+            if self.timer is not None:
+                self.timer.cancel()
+            self.timer = t
         t.start()
-        self.timer = t
 
     def _idle_check(self):
         with self.lock:
-            idle_s = max(30.0, float(self.sec.get('stt_idle_min', 10)) * 60.0)
-            if self.proc is not None and self.clock() - self.used >= idle_s - 1:
-                self._stop_locked()
+            if self.clock() - self.used >= self._idle_s() - 1:
+                self._stop()
 
-    def _stop_locked(self):
-        if self.timer is not None:
-            self.timer.cancel()
-            self.timer = None
-        p, self.proc = self.proc, None
-        if p is None or p.poll() is not None:
-            return
-        try:
-            p.stdin.close()
-        except OSError:
-            pass
-        p.terminate()
+    def _stop(self, only=None):
+        """Lets go of the worker (of `only`, when that is still the one) without waiting for it to end."""
+        with self.swap:
+            p = self.proc
+            if p is None or (only is not None and p is not only):
+                return
+            self.proc, self.ready = None, False
+            if self.timer is not None:
+                self.timer.cancel()
+                self.timer = None
+        if p.poll() is None:
+            p.terminate()
+        threading.Thread(target=self._reap, args=(p,), name='stt-reap', daemon=True).start()
+
+    @staticmethod
+    def _reap(p):
         try:
             p.wait(timeout=3)
         except subprocess.TimeoutExpired:
             p.kill()
+            p.wait()
+        for pipe in (p.stdin, p.stdout):
+            try:
+                pipe.close()
+            except OSError:
+                pass
 
     def release(self):
-        """Free RAM (e.g. a game has started)."""
-        with self.lock:
-            self._stop_locked()
+        """Free RAM (e.g. a game has started). Called from the GTK main loop: a clip being worked on is dropped."""
+        self._stop()
 
     def close(self):
         self.closed = True
-        self.release()
+        self._stop()
 
     def transcribe(self, data, suffix='.wav'):
         """Raw audio bytes -> {'text': str, 'ms': int} or {'error': str}."""
@@ -157,34 +186,26 @@ class Transcriber:
         ext = suffix if suffix in ('.wav', '.m4a', '.ogg', '.webm', '.mp3') else '.wav'
         tmp = os.path.join(_runtime_dir(self.env), f'wise-one-stt-{os.getpid()}-{time.time_ns()}{ext}')
         with self.lock:
-            if self.closed:
-                return {'error': 'STT zamyka się'}
-            err = self._ensure_worker()
+            p, err = self._ensure_worker()
             if err:
                 return {'error': err}
             try:
                 write_bytes(tmp, data)
-                self.proc.stdin.write(json.dumps({'path': tmp}) + '\n')
-                self.proc.stdin.flush()
-                line = self.proc.stdout.readline()
+                doc = self._ask(p, REPLY_MAX, json.dumps({'path': tmp}))
             except OSError as e:
-                self._stop_locked()
+                self.used = self.clock()
+                self._arm_idle()  # the worker is loaded all the same
                 return {'error': f'błąd STT: {e}'}
             finally:
                 try:
                     os.remove(tmp)
                 except OSError:
                     pass
+            if 'ok' not in doc:
+                self._stop(p)
+                return {'error': 'silnik STT nie odpowiedział'}
             self.used = self.clock()
             self._arm_idle()
-        try:
-            doc = json.loads(line) if line else None
-        except ValueError:
-            doc = None
-        if not isinstance(doc, dict):
-            with self.lock:
-                self._stop_locked()
-            return {'error': 'niepoprawna odpowiedź STT'}
-        if not doc.get('ok'):
+        if not doc['ok']:
             return {'error': doc.get('error') or 'błąd transkrypcji'}
         return {'text': str(doc.get('text') or '').strip(), 'ms': int(doc.get('ms') or 0)}

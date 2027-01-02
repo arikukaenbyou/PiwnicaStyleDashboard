@@ -151,7 +151,11 @@ class App:
                 if b.scene.dash is not None:
                     self.mascot.set_cutouts(b.scene.dash.rects.values())
         self.paused = self.playing = False
-        self.media = MediaWatcher().start()
+        ask = cfg.get('wise_one') or {}
+        # looked for only where the answer matters: every round asks the X server and the players
+        self.media = MediaWatcher()
+        if ask.get('enabled') and self.mascot is not None:
+            self.media.start()
         self.wise = WiseOneDriver.start(cfg, self.mascot, self.claude_limits, lambda: self.paused, lambda: self.playing,
                                         self.panel_data, watching=lambda: self.media.active)
         watch = AnvilWatch.from_config(cfg, self.strike, log=lambda s: print(s, flush=True))
@@ -384,12 +388,12 @@ class WiseOneDriver:
 
     def tick(self):
         m = self.mascot
-        if self.voice and self.playing() != self.in_game:
+        if self.playing() != self.in_game:
             self.in_game = not self.in_game
             if self.in_game:
-                self.voice.release()
-                if getattr(self, 'phone', None):
-                    self.phone.release()
+                for part in (self.voice, getattr(self, 'phone', None)):
+                    if part:
+                        part.release()
         watching_now = bool(getattr(self, 'watching', lambda: False)())
         media_quiet = watching_now and not bool(getattr(self, 'ask_in_media', False))
         if self.voice and media_quiet != getattr(self, 'in_media', False):

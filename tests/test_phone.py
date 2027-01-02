@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from piwnica_dashboard import __main__ as cli
-from piwnica_dashboard import phone, talk
+from piwnica_dashboard import actions, phone, talk
 from tests.test_talk import NOON, Done, Tmp, reply
 
 DOC = (Path(__file__).resolve().parent.parent / 'docs' / 'CONTRACT.md').read_text(encoding='utf-8')
@@ -357,18 +357,19 @@ class TestPermissionsAndStation(Tmp):
             panels={'builds': {'items': [{'repo': 'afterlife', 'full_name': 'ariku/afterlife', 'name': 'Afterlife', 'run_id': 99, 'status': 'failure', 'workflow': 'ci.yml', 'ref': 'main'}]}},
         )
         self.reply_doc = {'text': 'Jasne.', 'mood': 'happy', 'home_actions': []}
-        self.week_pct = None
+        self.week_pct, self.now, self.takes = None, NOON, 0
         self.calls = []
 
         def run(cmd, **kw):
             self.calls.append(cmd)
+            self.now += self.takes
             return Done(json.dumps({'structured_output': self.reply_doc, 'duration_ms': 120}))
 
         self.talker = talk.Talker(
-            self.sec, facts=lambda now: ['Teraz: piątek.'], week=lambda fam: self.week_pct,
+            self.sec, facts=lambda now: ['Teraz: piątek.'], week=lambda fam: self.week_pct if fam == 'opus' else None,
             run=run, clock=lambda: NOON, env=self.env, log=lambda s: None, tag='phone',
         )
-        self.phone = phone.Phone(self.sec, self.talker.answer, log=lambda s: None, wise=self.wise, clock=lambda: NOON)
+        self.phone = phone.Phone(self.sec, self.talker.answer, log=lambda s: None, wise=self.wise, clock=lambda: self.now)
         self.server = phone.Server(('127.0.0.1', 0), self.phone)
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
         self.token = phone.new_token(self.sec)
@@ -417,6 +418,122 @@ class TestPermissionsAndStation(Tmp):
         self.assertEqual(self.http('/wise-one/undo', {'id': light_act['id']})[0], 404)
         # Genesis note cannot be undone.
         self.assertEqual(self.http('/wise-one/undo', {'id': gen_act['id']})[0], 404)
+
+    def propose(self, *home_actions):
+        self.reply_doc = {'text': 'Jasne.', 'mood': 'happy', 'home_actions': list(home_actions)}
+        return self.http('/wise-one/talk', {'said': 'zrób to'})[1]
+
+    def test_an_answer_that_came_too_late_does_nothing_on_its_own(self):
+        self.takes = phone.CLIENT_WAIT + 1  # the phone has hung up: nobody would see it, or the way back
+        got = self.propose({'kind': 'light', 'light': 'light.biurko', 'state': 'on'})
+        self.assertEqual((got['autoActions'], [a['kind'] for a in got['homeActions']], self.lights_turned), ([], ['light'], []))
+
+    def test_looking_things_up_first_is_part_of_the_wait(self):
+        light = {'kind': 'light', 'light': 'light.biurko', 'state': 'on'}
+        look, self.wise.lights.look_async = self.wise.lights.look_async, lambda: setattr(self, 'now', self.now + 40)
+        self.takes = 50  # 40 + 50 s is before the phone hangs up, but the light may take longer than what is left
+        self.assertEqual((self.propose(light)['autoActions'], self.lights_turned), ([], []))
+        self.wise.lights.look_async = look
+        self.assertEqual(len(self.propose(light)['autoActions']), 1)
+
+    def test_what_failed_can_be_tapped_again_unless_it_may_have_happened(self):
+        results = [{'error': 'HTTP 502'}, {'ok': True}]
+        self.wise.thread_sender = lambda tid, msg: results.pop(0)
+        aid = self.propose({'kind': 'thread_reply', 'thread': 'th-42', 'text': 'Dalej'})['homeActions'][0]['id']
+        self.assertEqual([self.http('/wise-one/act', {'id': aid})[0] for _ in range(3)], [502, 200, 404])
+        self.wise.thread_sender = lambda tid, msg: {'error': 'brak odpowiedzi w 30 s', 'unsure': True}
+        aid = self.propose({'kind': 'thread_reply', 'thread': 'th-42', 'text': 'Dalej'})['homeActions'][0]['id']
+        code, got = self.http('/wise-one/act', {'id': aid})
+        self.assertIn('Mogła jednak dojść', got['message'])
+        self.assertEqual((code, self.http('/wise-one/act', {'id': aid})[0]), (502, 404))
+
+    def test_a_note_and_a_build_that_may_have_happened_are_not_done_twice(self):
+        self.sec['auto_actions'] = []
+        self.wise.genesis.add_note = lambda topic, text: {'error': 'TimeoutExpired: …', 'unsure': True}
+
+        def rerun(full_name, run_id):
+            raise TimeoutError('timed out')
+        self.wise.build_rerunner = rerun
+        for a, word in (({'kind': 'genesis_note', 'project': 'wise-one', 'text': 'x'}, 'mogła jednak'),
+                        ({'kind': 'build_rerun', 'repo': 'afterlife', 'run_id': 99}, 'Mógł jednak')):
+            aid = self.propose(a)['homeActions'][0]['id']
+            code, got = self.http('/wise-one/act', {'id': aid})
+            self.assertIn(word, got['message'])
+            self.assertEqual((code, self.http('/wise-one/act', {'id': aid})[0]), (502, 404))
+
+    def test_a_restart_that_did_not_work_may_be_done_again(self):
+        self.reply_doc = {'text': 'a', 'mood': 'happy', 'home_actions': [{'kind': 'game_restart', 'server': 'mc'}]}
+        servers = [{'key': 'mc', 'label': 'MC', 'canRestart': True}]
+
+        def trail():
+            return [d['what'] for d in self.wise.journal.tail()]
+        aid = self.http('/wise-one/talk', {'said': 'x', 'gameServers': servers})[1]['homeActions'][0]['id']
+        for result in ({'ok': False, 'message': 'brak sieci'}, {'ok': False, 'unsure': True}, {'ok': True}):
+            self.assertEqual(self.http('/wise-one/act', {'id': aid, 'clientResult': result})[0], 200)
+        self.assertEqual(trail(), ['proposed', 'yes', 'failed', 'yes', 'unknown', 'yes', 'done'])
+        self.assertEqual(self.http('/wise-one/act', {'id': aid, 'clientResult': {'ok': True}})[0], 404)
+        # tried in vain and left alone: the journal keeps the failure, not "nobody tapped"
+        aid = self.http('/wise-one/talk', {'said': 'x', 'gameServers': servers})[1]['homeActions'][0]['id']
+        self.http('/wise-one/act', {'id': aid, 'clientResult': {'ok': False}})
+        self.now += phone.PENDING_TTL + 1
+        self.propose()
+        self.assertEqual((trail()[-1], self.phone.tried), ('failed', set()))
+
+    def test_a_task_closed_or_added_here_is_known_at_once(self):
+        new = self.propose({'kind': 'task', 'project': 'Inbox', 'text': 'Nowe'})['autoActions'][0]
+        self.assertEqual(self.wise._tasks(), {55: 'Zrób zakupy', 101: 'Nowe'})
+        self.http('/wise-one/undo', {'id': new['id']})
+        aid = self.propose({'kind': 'task_close', 'task_id': 55})['homeActions'][0]['id']
+        self.assertEqual(self.http('/wise-one/act', {'id': aid})[0], 200)
+        self.assertEqual(self.wise._tasks(), {})
+        # Vikunja looked at after that knows better: reopened there, and another one done there
+        self.propose({'kind': 'task', 'project': 'Inbox', 'text': 'Inne'})
+        self.wise.feed(vik={'due': [{'id': 55, 'title': 'Zrób zakupy'}], 'open': {}, 'at': NOON + 1, 'open_at': NOON + 1})
+        self.assertEqual(self.wise._tasks(), {55: 'Zrób zakupy'})
+
+    def test_a_failed_undo_can_be_tried_again(self):
+        aid = self.propose({'kind': 'light', 'light': 'light.biurko', 'state': 'on'})['autoActions'][0]['id']
+        turn, self.wise.lights.turn = self.wise.lights.turn, lambda light, on: {'error': 'HTTP 502'}
+        self.assertEqual(self.http('/wise-one/undo', {'id': aid})[0], 502)
+        self.wise.lights.turn = turn
+        self.assertEqual([self.http('/wise-one/undo', {'id': aid})[0] for _ in range(2)], [200, 404])
+
+    def test_two_orders_confirmed_in_one_second_are_two(self):
+        got = self.propose(*({'kind': 'thread', 'repo': 'Luneta', 'text': t, 'at': '+2h'} for t in ('Pierwszy', 'Drugi')))
+        for a in got['homeActions']:
+            self.assertEqual(self.http('/wise-one/act', {'id': a['id']})[0], 200)
+        self.assertEqual([s['title'] for s in self.wise.st['scheduled']], ['Pierwszy', 'Drugi'])
+
+    def test_what_nobody_tapped_is_written_down_as_gone(self):
+        self.propose({'kind': 'task_close', 'task_id': 55})
+        self.assertIn('czeka na kliknięcie', '\n'.join(actions.lines(self.wise.journal, self.now)))
+        self.now += phone.PENDING_TTL + 1
+        self.propose()
+        self.assertIn('przepadło', '\n'.join(actions.lines(self.wise.journal, self.now)))
+
+    def test_a_thread_says_when_the_week_is_nearly_used_up(self):
+        self.wise.limits = [{'label': 'week', 'pct': 95.0}]
+        got = self.propose({'kind': 'thread', 'repo': 'Luneta', 'text': 'x'})
+        self.assertIn('limit tygodnia jest zużyty w 95%', got['homeActions'][0]['summary'])
+
+    def test_a_server_restart_without_its_result_is_not_used_up(self):
+        self.reply_doc = {'text': 'a', 'mood': 'happy', 'home_actions': [{'kind': 'game_restart', 'server': 'mc'}]}
+        _, got = self.http('/wise-one/talk', {'said': 'x', 'gameServers': [{'key': 'mc', 'label': 'MC', 'canRestart': True}]})
+        aid = got['homeActions'][0]['id']
+        self.assertEqual(self.http('/wise-one/act', {'id': aid})[0], 400)
+        self.assertEqual(self.http('/wise-one/act', {'id': aid, 'clientResult': {'ok': True}})[0], 200)
+
+    def test_every_quick_model_is_one_that_answers(self):
+        self.sec['phone_models'] = ['claude-sonnet-5-6', 'claude-haiku-5-5']
+        st = self.http('/wise-one/status')[1]
+        self.assertEqual([m['id'] for m in st['quickModels']], ['claude-sonnet-5-6'])
+
+    def test_no_speech_recognition_here_during_a_game(self):
+        self.phone.transcriber = SimpleNamespace(available=lambda: True, transcribe=lambda *a, **k: self.fail('started'))
+        self.wise.game = True
+        with self.assertRaises(phone.Refused) as e:
+            self.phone.transcribe(b'0' * 128)
+        self.assertEqual(e.exception.word, 'stt_off')
 
     def test_auto_actions_empty_forces_confirmation_for_everything(self):
         self.sec['auto_actions'] = []

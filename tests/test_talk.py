@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from piwnica_dashboard import __main__ as cli
-from piwnica_dashboard import talk
+from piwnica_dashboard import phone, talk
 from piwnica_dashboard import wise_one as wo
 
 try:
@@ -27,6 +27,10 @@ except ImportError:  # no python-gobject
     talkbox = None
 
 NOON = time.mktime((2027, 1, 15, 12, 0, 0, 0, 0, -1))  # a Friday, local time
+
+
+def talk_place(model):
+    return phone.Place('w telefonie', 'zasady', [], talk.SCHEMA, model, 4000)
 
 
 class Done:
@@ -229,7 +233,7 @@ class TestQuestion(Tmp):
     def test_command_has_no_tools_no_mcp_no_settings_and_nothing_said_in_it(self):
         cmd = talk.command('/bin/claude', 'claude-sonnet-5-6', '/run/sys.txt')
         self.assertEqual(cmd[:4], ['/bin/claude', '-p', '--model', 'claude-sonnet-5-6'])
-        for flag, value in (('--tools', ''), ('--setting-sources', ''), ('--effort', 'low'), ('--output-format', 'json'),
+        for flag, value in (('--tools', ''), ('--setting-sources', ''), ('--effort', 'low'), ('--output-format', 'stream-json'),
                             ('--system-prompt-file', '/run/sys.txt')):
             self.assertEqual(cmd[cmd.index(flag) + 1], value)
         self.assertIn('--strict-mcp-config', cmd)
@@ -664,6 +668,100 @@ class TestTalker(Tmp):
         r2 = t.answer('wracamy', NOON + 1)
         self.assertEqual((r2['text'], r2['model']), ('Wróciłam na Sonneta.', 'claude-sonnet-5-6'))
         self.assertIn('--system-prompt-file', calls[1][0])
+
+    def two_providers(self, week, answers, took=0, **sec):
+        """A talker on Neon with Sonnet as the spare; `answers` by provider, each call taking `took` of its limit."""
+        now, calls = [NOON], []
+
+        def run(cmd, **kw):
+            if 'conversations' in cmd:
+                return Done('')
+            who = 'agy' if 'agy' in cmd[0] else 'claude'
+            calls.append((who, cmd[cmd.index('--model') + 1], kw['timeout']))
+            now[0] += kw['timeout'] * took
+            if answers[who] is None:
+                raise subprocess.TimeoutExpired(cmd, kw['timeout'])
+            return Done(answers[who])
+
+        env = {'XDG_RUNTIME_DIR': os.path.join(self.dir, 'run'), 'XDG_STATE_HOME': os.path.join(self.dir, 'state')}
+        sec = {'talk_model': 'gemini-4-neon-low', 'talk_fallback': 'claude-sonnet-5-6', 'agy': '/bin/agy', **sec}
+        t = talk.Talker(sec, week=week.get, run=run, clock=lambda: now[0], log=self.logs.append, env=env, spawn=lambda fn: fn())
+        return t, calls
+
+    def test_both_providers_together_stay_within_the_time_limit(self):
+        t, calls = self.two_providers({}, {'agy': None, 'claude': None}, took=1)
+        r = t.answer('hej')
+        self.assertIsNone(r['text'])
+        self.assertEqual([c[0] for c in calls], ['agy', 'claude'])
+        self.assertLessEqual(sum(c[2] for c in calls), 90)
+        self.assertIn('claude-sonnet-5-6: brak odpowiedzi', r['error'])  # the spare's reason is not lost
+        t, calls = self.two_providers({}, {'agy': None, 'claude': None}, took=1, talk_timeout=20)
+        t.answer('hej')
+        self.assertEqual([c[0] for c in calls], ['agy'])  # 8 s are not enough for another try
+
+    def test_the_provider_that_still_has_a_limit_answers(self):
+        agy = json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': {'text': 'Jestem.', 'mood': 'happy'}}})
+        out = json.dumps({'type': 'result', 'is_error': True, 'result': "You've hit your limit"})
+        # both are nearly used up: the one asked for keeps its turn
+        t, calls = self.two_providers({'gemini': 92, 'sonnet': 100}, {'agy': agy, 'claude': out})
+        self.assertEqual((t.answer('hej')['text'], [c[0] for c in calls]), ('Jestem.', ['agy']))
+        # Claude's week is used up: the lighter spare is tried in place of the model asked for, and Gemini answers
+        t, calls = self.two_providers({'opus': 100, 'sonnet': 100}, {'agy': agy, 'claude': out})
+        place = talk_place('claude-opus-5-6')
+        r = t.answer('hej', place=place)
+        self.assertEqual((r['text'], r['model'], [c[1] for c in calls]),
+                         ('Jestem.', 'gemini-4-neon-low', ['claude-sonnet-5-6', 'gemini-4-neon-low']))
+
+    def test_a_spare_of_the_same_provider_and_no_spare(self):
+        out = json.dumps({'structured_output': {'text': 'Jestem.', 'mood': 'happy'}})
+        full = {'sonnet': 93, 'haiku': 93}  # one week for all of Claude: the lighter model makes it last
+        t, calls = self.two_providers(full, {'claude': out}, talk_model='claude-sonnet-5-6', talk_fallback='claude-haiku-5-5')
+        t.answer('hej')
+        self.assertEqual([c[1] for c in calls], ['claude-haiku-5-5'])
+        # talk_fallback = "": a model of the other provider is never asked instead
+        t, calls = self.two_providers({}, {'agy': None, 'claude': out}, talk_model='claude-sonnet-5-6', talk_fallback='')
+        self.assertIsNone(t.answer('hej', place=talk_place('gemini-4-neon-low'))['text'])
+        self.assertEqual([c[0] for c in calls], ['agy'])
+
+    def test_what_was_looked_up_first_counts_too(self):
+        t, calls = self.two_providers({}, {'agy': None, 'claude': None}, took=1)
+        t.answer('hej', place=talk_place('gemini-4-neon-low')._replace(spent=30.0))
+        self.assertEqual([c[0] for c in calls], ['agy', 'claude'])
+        self.assertLessEqual(sum(c[2] for c in calls), 60)
+
+    def test_agy_keeps_no_conversation(self):
+        cid = '5d4c2ecc-a344-4f62-883a-3d8f1f5192b6'
+        home = os.path.join(self.dir, 'home')
+        brain = os.path.join(home, '.gemini', 'antigravity-cli', 'brain')
+        init = json.dumps({'event': 'init', 'conversation_id': cid}) + '\n'
+        good = init + json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': {'text': 'a', 'mood': 'happy'}}})
+        for out in (good, init, None):
+            calls = []
+            os.makedirs(os.path.join(brain, cid, 'logs'))
+            os.makedirs(os.path.join(brain, 'inna'), exist_ok=True)
+
+            def run(cmd, out=out, calls=calls, **kw):
+                calls.append(cmd)
+                if out is None and len(calls) == 1:
+                    raise subprocess.TimeoutExpired(cmd, 1, output=init.encode())
+                return Done(out or '')
+
+            talk.ask_agy('hej', 'zasady', agy='agy', run=run, env={'HOME': home})
+            self.assertEqual(calls[1:], [['agy', 'conversations', 'clean', '--yes', cid]])
+            self.assertEqual(os.listdir(brain), ['inna'])
+        self.assertIsNone(talk.agy_conversation(json.dumps({'conversation_id': '../../x'})))
+
+    def test_an_answer_that_read_the_web_is_marked(self):
+        def stream(tool):
+            return '\n'.join(json.dumps(d) for d in (
+                {'type': 'system', 'subtype': 'init'},
+                {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': tool}]}},
+                {'type': 'result', 'subtype': 'success', 'structured_output': {'text': 'a', 'mood': 'happy'}}))
+        self.assertEqual([(talk.parse(stream(x))['text'], talk.parse(stream(x))['web']) for x in ('WebFetch', 'StructuredOutput')],
+                         [('a', True), ('a', False)])
+        done = json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'structured_output': {'text': 'a', 'mood': 'happy'}}})
+        step = json.dumps({'event': 'step_update', 'step_update': {'step_type': 'tool', 'tool_name': 'search_web'}})
+        self.assertEqual([talk.parse_agy(x)['web'] for x in (done, step + '\n' + done)], [False, True])
 
     def test_parse_agy_errors_and_settings(self):
         self.assertIsNone(talk.parse_agy('not json'))

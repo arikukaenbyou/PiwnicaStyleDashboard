@@ -3,6 +3,7 @@ for long-running builds (afterlife, luneta, companion_app).
 """
 import os
 import re
+import socket
 import time
 from datetime import datetime
 
@@ -256,7 +257,8 @@ class BuildsCollector:
 
 
 def rerun_build(forgejo_url, tok, full_name, run_id, send=send_json):
-    """Reruns an existing Forgejo Actions workflow run: {'ok': True} or {'error'}."""
+    """Reruns an existing Forgejo Actions workflow run: {'ok': True} or {'error'}, with
+    'unsure' when the run may have started all the same."""
     base = (forgejo_url or '').rstrip('/')
     if not base or not tok:
         return {'error': 'no token' if base else 'no forgejo_url'}
@@ -271,11 +273,12 @@ def rerun_build(forgejo_url, tok, full_name, run_id, send=send_json):
     try:
         send(f'{base}/api/v1/repos/{full_name}/actions/runs/{rid}/rerun',
              headers={'Authorization': f'token {tok}'}, timeout=12, method='POST', body={}, max_bytes=1 << 20, total=15)
-    except OSError as e:
+    except (ConnectionRefusedError, socket.gaierror) as e:  # it never got there
+        return {'error': f'{type(e).__name__}: {e}'[:120]}
+    except Exception as e:  # noqa: BLE001
         msg = str(e)
         if msg.startswith('HTTP 403'):
             return {'error': 'token Forgejo nie ma uprawnień do ponowienia builda'}
-        return {'error': f'{msg if msg.startswith("HTTP ") else f"{type(e).__name__}: {e}"}'[:120]}
-    except Exception as e:  # noqa: BLE001
-        return {'error': f'{type(e).__name__}: {e}'[:120]}
+        return dict({'error': f'{msg if msg.startswith("HTTP ") else f"{type(e).__name__}: {e}"}'[:120]},
+                    **({} if msg.startswith('HTTP 4') else {'unsure': True}))
     return {'ok': True, 'repo': full_name, 'run_id': rid}

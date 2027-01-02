@@ -78,6 +78,8 @@ class TestAction(Tmp):
         self.assertEqual((self.rang, q['note'], q['text']), ([False], 'Telefon dzwoni.', 'Już go wołam.'))
         self.assertIn(['undo', 'Ucisz'], [list(c) for c in q['choices']])
         w.answer(q['id'], 'undo')
+        self.assertEqual(self.rang, [False])  # a job too: the command may take a minute
+        self.jobs.pop(0)()
         self.assertEqual((self.rang, self.trail(w)), ([False, True], ['auto', 'done', 'undone']))
 
     def test_a_phone_that_is_off_is_told_and_nothing_to_silence(self):
