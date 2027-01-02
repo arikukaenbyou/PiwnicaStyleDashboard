@@ -21,7 +21,7 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import __version__, health  # noqa: E402
+from . import __version__, games, health  # noqa: E402
 from . import config as config_mod  # noqa: E402
 from .anvil import AnvilWatch  # noqa: E402
 from .collect.t3code import app_link  # noqa: E402
@@ -199,7 +199,10 @@ class App:
     def check_fullscreen(self):
         """A game or a fullscreen window switches the traces off; the dashboard monitor keeps
         running (display.dashboard_in_games) -- it is there to watch the game's load."""
-        self.playing = game_running()
+        playing = game_running()
+        if playing and not self.playing:  # a wrong guess here silences her and hides the traces: the log says what it was
+            print(f'{TITLE}: game mode on: {(games.running() or ("", None))[0] or "a process without a name"}', flush=True)
+        self.playing = playing
         fs = self.playing or is_fullscreen_focused()
         if fs == self.paused:
             return True

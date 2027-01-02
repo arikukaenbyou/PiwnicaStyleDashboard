@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from piwnica_dashboard.games import game_running
+from piwnica_dashboard.games import game_running, running
 
 
 def fake_proc(*cmdlines):
@@ -33,6 +33,10 @@ class TestGames(unittest.TestCase):
         pid = str(100 + len(DESKTOP))
         os.symlink('/home/u/.local/lib/node_modules/@opencode/cli/bin/opencode.exe', f'{root}/{pid}/exe')
         self.assertFalse(game_running(root))
+        os.remove(f'{root}/{pid}/exe')  # updated while it runs: still the same Linux program
+        os.symlink('/home/u/.local/lib/node_modules/@opencode/cli/bin/opencode.exe (deleted)', f'{root}/{pid}/exe')
+        self.assertFalse(game_running(root))
+        self.assertIsNone(running(root))
         os.remove(f'{root}/{pid}/exe')  # the same .exe under Wine: the binary is the preloader
         os.symlink('/usr/lib/wine/x86_64-unix/wine64-preloader', f'{root}/{pid}/exe')
         self.assertTrue(game_running(root))
@@ -65,6 +69,22 @@ class TestGames(unittest.TestCase):
 
     def test_missing_proc(self):
         self.assertFalse(game_running('/nonexistent'))
+        self.assertIsNone(running('/nonexistent'))
+
+    def test_what_runs_and_since_when(self):
+        reaper = ['/home/u/.local/share/Steam/ubuntu12_32/reaper', 'SteamLaunch', 'AppId=1', '--',
+                  '/g/steamapps/common/SteamLinuxRuntime_sniper/_v2-entry-point', '--',
+                  '/g/steamapps/common/Proton 10.0/proton', 'waitforexitandrun', '/g/steamapps/common/Przykład Gry/Gra.exe']
+        for args, name in ((reaper, 'Przykład Gry'), (['lutris-wrapper: Hades'], 'Hades'), (['gamescope', '-f'], ''),
+                           (['Z:\\games\\SomeGame\\Game-Win64-Shipping.exe'], 'Game-Win64-Shipping')):
+            self.assertEqual(running(fake_proc(*DESKTOP, args)), (name, None), args)
+        root = fake_proc(['gamescope', '-f'], reaper, ['Z:\\g\\launcher.exe'])
+        with open(f'{root}/stat', 'w') as f:
+            f.write('cpu 1 2\nbtime 1000000\n')
+        for pid, secs in ((100, 50), (101, 60), (102, 90)):
+            with open(f'{root}/{pid}/stat', 'w') as f:
+                f.write(f'{pid} (a) b) S ' + '0 ' * 18 + f'{secs * os.sysconf("SC_CLK_TCK")} 0\n')
+        self.assertEqual(running(root), ('Przykład Gry', 1000060))  # the one with a name, started first
 
 
 if __name__ == '__main__':
