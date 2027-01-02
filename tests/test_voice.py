@@ -83,6 +83,7 @@ class TestVoice(unittest.TestCase):
 
         def run(cmd, **kw):
             self.guarded.append(cmd)
+            self.assertEqual(kw['timeout'], voice.GUARD_WAIT)  # a guard that hangs must not hold her up
             if isinstance(self.guard, Exception):
                 raise self.guard
             return SimpleNamespace(returncode=self.guard)
@@ -206,11 +207,8 @@ class TestVoice(unittest.TestCase):
         self.run_jobs(v)
         self.say(v)
         self.assertEqual((self.procs, self.asked, v.clips.qsize()), ([], [], 0))
-        self.assertEqual(self.guarded, [[os.path.expanduser('~/straznik'), '--cicho']])  # once, not for every sentence
-        self.t += voice.GUARD_AGAIN + 1
-        self.say(v)
-        self.assertEqual((len(self.guarded), len(self.logged), v.error), (2, 1, None))  # no trouble, and told once
-        self.t += voice.GUARD_AGAIN + 1
+        self.assertEqual(self.guarded, [[os.path.expanduser('~/straznik'), '--cicho']] * 2)  # not for every sentence
+        self.assertEqual((len(self.logged), v.error), (1, None))  # no trouble, and told once
         self.guard = 0
         self.say(v)
         self.assertEqual(([p.cmd for p in self.procs], len(self.asked)), ([['glos']], 2))
@@ -225,15 +223,21 @@ class TestVoice(unittest.TestCase):
             self.assertIn(why, v.error)
             self.assertEqual(self.procs, [])
         self.guard = 2
-        self.t += voice.GUARD_AGAIN + 1
         self.say(v)
         self.assertIsNone(v.error)
+
+    def test_a_game_that_starts_while_the_guard_is_asked(self):
+        v = self.guarded_voice()
+        ask = v.run
+        v.run = lambda cmd, **kw: (setattr(self, 'on', False), ask(cmd, **kw))[1]
+        self.say(v)
+        self.assertEqual((len(self.guarded), self.procs), (1, []))
 
     def test_a_real_command_as_the_guard(self):
         v = self.voice(voice_command=['glos'])
         v.run = subprocess.run
         for code in (2, 0):
-            v.sec['voice_guard'], v.busy_until = [sys.executable, '-c', f'raise SystemExit({code})'], 0
+            v.sec['voice_guard'], v.refused = [sys.executable, '-c', f'raise SystemExit({code})'], None
             self.assertIs(v._card_free(), code == 0)
 
     def test_trouble_is_said_once_and_goes_with_the_next_success(self):

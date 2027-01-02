@@ -29,7 +29,6 @@ TEXT_MAX = 1200
 START_WAIT = 40  # s for the server to load
 SPARE = 0.1  # the part of a sentence to have before it starts, over what the server's speed asks for
 GUARD_WAIT = 10  # s for voice_guard to say whether the graphics card is free
-GUARD_AGAIN = 20  # s before it is asked again after a no: one answer of hers is several sentences
 BUSY = 2  # its exit code for a card that another program has
 FAR_AGAIN = 60  # s before voice_player is tried again after it failed
 PACE = 11  # characters a second, to guess how long a sentence will be
@@ -165,7 +164,7 @@ class Voice:
         self.turn = 0  # what was made for an earlier turn is not played any more
         self.server = self.playing = self.error = None
         self.used, self.closed, self.warm = clock(), False, False
-        self.busy_until, self.busy = 0, False  # voice_guard: another program has the graphics card, asked again then
+        self.refused, self.busy = None, False  # voice_guard: the turn it said no to; another program has the graphics card
         self.here_until, self.far_down = 0, False  # voice_player failed: this computer's own speakers till then
         self.pace = 1.3  # seconds the server needs for a second of speech, as measured on the last sentence
         self.lock = threading.Lock()
@@ -250,7 +249,7 @@ class Voice:
             self._trouble(f'no speech server at {self.url}')
             return False
         if self.server is None or self.server.poll() is not None:
-            if not self._card_free():
+            if not self._card_free() or self.closed or not self.allowed():  # a game may have started meanwhile
                 return False
             self.warm = False
             try:
@@ -278,7 +277,8 @@ class Voice:
         cmd = self.sec.get('voice_guard') or []
         if not cmd:
             return True
-        if self.clock() < self.busy_until:
+        turn = self.turn
+        if self.refused == turn:  # asked once for an answer, not for each of its sentences
             return False
         code = trouble = None
         try:
@@ -291,7 +291,7 @@ class Voice:
         if code not in (None, 0, BUSY):
             trouble = f'voice_guard ended with {code}'
         if code != 0:
-            self.busy_until = self.clock() + GUARD_AGAIN
+            self.refused = turn
         if code == BUSY and not self.busy:  # no trouble, only worth a line
             self.log('piwnica-dashboard: voice: the graphics card is busy, answering in the bubble only')
         self.busy = code == BUSY
