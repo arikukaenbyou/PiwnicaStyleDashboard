@@ -665,7 +665,9 @@ class TestPermissionsAndStation(Tmp):
         self.assertEqual(got['autoActions'], [])
         by_kind = {a['kind']: a for a in got['homeActions']}
         self.assertEqual(set(by_kind), {'thread', 'thread_reply', 'task_close', 'build_rerun'})
-        self.assertTrue(by_kind['build_rerun']['requiresBiometric'])
+        for kind in ('thread', 'thread_reply', 'build_rerun'):
+            self.assertTrue(by_kind[kind]['requiresBiometric'], kind)
+        self.assertNotIn('requiresBiometric', by_kind['task_close'])
         self.assertEqual([m['id'] for m in by_kind['thread']['models']], ['sonnet', 'opus', 'neon'])
         # Unknown thread model rejected with 400 and does NOT consume the action.
         self.assertEqual(self.http('/wise-one/act', {'id': by_kind['thread']['id'], 'model': 'gpt'})[0], 400)
@@ -681,6 +683,22 @@ class TestPermissionsAndStation(Tmp):
         self.assertEqual(self.closed_tasks, [(55, True)])
         self.assertEqual(self.http('/wise-one/act', {'id': by_kind['build_rerun']['id']})[0], 200)
         self.assertEqual(self.rerun_builds, [('ariku/afterlife', 99)])
+
+    def test_a_station_neither_starts_a_thread_nor_writes_to_one(self):
+        st = self.http('/wise-one/status', token=self.stacja_token)[1]
+        self.assertFalse({'thread', 'thread_reply'} & set(st['homeActions']))
+        asked = ({'kind': 'thread', 'repo': 'Luneta', 'text': 'Popraw kod'},
+                 {'kind': 'thread_reply', 'thread': 'th-42', 'text': 'Dalej'})
+        self.reply_doc = {'text': 'a', 'mood': 'neutral', 'home_actions': list(asked)}
+        self.assertEqual(self.http('/wise-one/talk', {'said': 'x'}, token=self.stacja_token)[1]['homeActions'], [])
+        # offered to the phone, tapped by the station: refused, and the phone can still do it
+        for a in asked:
+            aid = self.propose(a)['homeActions'][0]['id']
+            code, got = self.http('/wise-one/act', {'id': aid}, token=self.stacja_token)
+            self.assertEqual((code, got['error']), (403, 'station_forbidden'))
+            self.assertEqual((self.launched, self.sent_threads), ([], []) if a['kind'] == 'thread' else (self.launched, []))
+            self.assertEqual(self.http('/wise-one/act', {'id': aid})[0], 200)
+        self.assertEqual((len(self.launched), len(self.sent_threads)), (1, 1))
 
     def test_unknown_targets_are_refused(self):
         self.reply_doc = {

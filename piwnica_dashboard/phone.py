@@ -533,7 +533,7 @@ class Phone:
             if peek is None:
                 raise Refused(404, 'unknown_action', 'Ta propozycja wygasła albo została już wykonana.')
             if role == 'stacja' and peek[0]['kind'] in actions.STATION_FORBIDDEN:
-                raise Refused(403, 'station_forbidden', 'Stacja nie może uruchamiać restartów ani buildów.')
+                raise Refused(403, 'station_forbidden', 'Stacja nie może uruchamiać wątków, restartów ani buildów.')
             if peek[0]['kind'] == 'game_restart' and not isinstance(doc.get('clientResult'), dict):
                 raise Refused(400, 'client_side_action', 'Restart serwera gry wykonuje aplikacja przez ariku.pl.')
             item = self.pending.pop(aid)  # before it is done: a second tap meanwhile finds nothing
