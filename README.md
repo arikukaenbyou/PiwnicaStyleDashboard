@@ -358,7 +358,7 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   answer, and only private addresses are served. It is plain HTTP, meant for the home network and a VPN into it: do
   not forward the port. What she does about the app's own plan is done by the phone after a tap; her actions
   at home are done here, the small ones at once with *Cofnij*, the rest after a tap. `phone --stacja` makes a second
-  token for a voice station (an old phone on a shelf): it restarts and rebuilds nothing. The route is
+  token for a voice station (an old phone on a shelf): it restarts and rebuilds nothing and starts no T3 Code threads. The route is
   in [docs/CONTRACT.md](docs/CONTRACT.md).
 - **What it costs:** one call per sentence on `talk_model` (Sonnet 5.6, effort low). Once the week's Claude limit
   for it reaches `limit_gate`%, the lighter `talk_fallback` (Haiku 5.5) answers; `talk_daily` caps the answers a day.
