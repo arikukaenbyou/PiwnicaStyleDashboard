@@ -40,6 +40,7 @@ def speakable(text):
     text = re.sub(r'(?<![\d.])(\d)\.(\d{1,2})(?![\d.]|\w)', r'\1 \2', text)  # a version, "Opus 5.6"
     text = re.sub(r'(?m)^[ \t]*[-•–—][ \t]+', '', text)  # a list
     text = re.sub(r'[ \t]+[–—-][ \t]+', ', ', text)
+    text = re.sub(r'(?<!\S)[:;]-?[3DP)(](?!\w)', '', text)  # :3 and the like
     text = re.sub(r'[„”“"«»*`#>|~]', '', text).replace('_', ' ')
     text = ''.join(c for c in text if unicodedata.category(c) not in ('So', 'Sk', 'Cs', 'Co', 'Cn') and c not in '\ufe0f\u200d')
     return text.strip()[:TEXT_MAX]

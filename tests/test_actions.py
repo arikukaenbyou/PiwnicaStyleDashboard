@@ -178,6 +178,8 @@ class TestDoing(Tmp):
         w = self.make()
         self.ask(w)
         self.now += 181
+        self.assertIsNotNone(w.step().get('action'))  # as long as on the phone: he may be reading, or away for a tea
+        self.now += wo.PROPOSAL_SHOW - 180
         self.assertIsNone(w.step())
         self.assertEqual(self.trail(), ['proposed', 'expired'])
         q = self.ask(w)
@@ -188,11 +190,41 @@ class TestDoing(Tmp):
         self.assertEqual(w.answer(q['id'], 'yes'), [])
         self.assertEqual(w.st['reminders'], [])
 
+    def test_a_reminder_does_not_wait_for_a_proposal_nobody_clicks(self):
+        for look in ('step', 'owner_question'):
+            w = self.make()
+            w.st['reminders'] = [{'id': 'r1', 'text': 'pociąg', 'at': self.now + 60, 'set': self.now}]
+            self.ask(w)
+            self.now += 170
+            self.assertEqual(getattr(w, look)()['kind'], 'talk', look)  # those few minutes a conversation has for itself
+            self.now += 20
+            self.assertEqual(getattr(w, look)()['kind'], 'remind', look)
+            self.assertEqual(self.trail()[-1], 'expired')
+            w.st['reminders'] = []
+            w.save()
+
+    def test_she_is_told_why_it_did_not_work_and_the_number_of_a_task(self):
+        w = self.make(auto_actions=['task'])
+        self.made_result = {'error': 'HTTP 403 Forbidden'}
+        for want in ('nie udało się (HTTP 403 Forbidden)', 'nie wiadomo, czy się udało (TimeoutError)', 'zrobione, #77'):
+            self.ask(w, {'kind': 'task', 'text': 'x', 'more': 'opis', 'project': 'Luneta'})
+            self.jobs.pop()()
+            self.assertEqual(w.choices(self.now)[-1], f'- Zadanie w Vikunji „x”: {want}')
+            self.made_result = {'error': 'TimeoutError', 'unsure': True} if 'HTTP' in want else {'id': 77, 'link': 'l'}
+            self.now += 1
+        first = actions.Journal(self.file).tail()[0]
+        self.assertEqual((first['what'], first['more'], first['project']), ('auto', 'opis', 'Luneta'))
+
+    def test_what_happens_at_once_is_said_as_it_is_set(self):
+        self.assertIn('Od razu, zwykle z „Cofnij”: light. Dopiero po kliknięciu „Tak”: thread.', actions.rule(['light', 'thread'], ['light']))
+        self.assertNotIn('Od razu', actions.rule(['light', 'thread']))
+        self.assertNotIn('Dopiero po', actions.rule(['light'], ['light']))
+
     def test_a_reminder_survives_a_restart_and_shows_in_the_quiet_hours_and_during_a_game(self):
         w = self.make(quiet_hours=[0, 24])
         q = self.ask(w)
         w.answer(q['id'], 'yes')
-        self.assertEqual((w.step()['head'], w.step()['text']), ('Przypomnienie', 'Zapisane. Przypomnę dziś 13:00.'))
+        self.assertEqual((w.step()['head'], w.step()['text']), ('Przypomnienie', 'Zapisane. Przypomnę na pulpicie dziś 13:00.'))
         self.assertEqual(self.trail(), ['proposed', 'yes', 'done'])
         self.now += 3599
         w = self.make(quiet_hours=[0, 24])
@@ -257,7 +289,7 @@ class TestDoing(Tmp):
         w.answer(self.ask(w)['id'], 'yes')
         self.jobs.pop()()
         self.assertIn('sprawdź w Vikunji', w.step()['text'])
-        self.assertEqual(self.trail(), ['proposed', 'yes', 'failed'] * 2)
+        self.assertEqual(self.trail(), ['proposed', 'yes', 'failed', 'proposed', 'yes', 'unknown'])
 
     def test_what_comes_while_he_talks_on_is_a_note(self):
         w = self.make(ask_every=0)
@@ -282,6 +314,17 @@ class TestDoing(Tmp):
         self.assertEqual((self.made, self.trail()), ([], ['proposed', 'yes', 'unknown']))
         w.recover()
         self.assertEqual(len(w.st['notes']), 1)
+
+    def test_a_start_nobody_is_sure_of_is_not_written_down_as_failed(self):
+        w = self.make()
+        self.launch_result = {'error': 'TimeoutExpired: 120 s', 'unsure': True}
+        q = self.ask(w, {'kind': 'thread', 'repo': 'luneta', 'model': 'sonnet', 'text': 'Popraw', 'more': 'Popraw testy.'})
+        w.answer(q['id'], next(c[0] for c in q['choices'] if c[0].startswith('model:') or c[0] == 'yes'))
+        w.step()
+        while self.jobs:
+            self.jobs.pop()()
+        self.assertEqual(self.trail()[-1], 'unknown')
+        self.assertIn('nie wiadomo, czy się udało (TimeoutExpired: 120 s)', '\n'.join(actions.lines(w.journal, w.clock())))
 
     def test_an_order_starts_a_thread_on_the_model_that_was_picked(self):
         w = self.make()
@@ -401,7 +444,7 @@ class TestDoing(Tmp):
         q = self.ask(w, {'kind': 'remind', 'text': 'pranie', 'at': '+1h'})
         self.assertEqual(len(w.st['reminders']), 1)
         self.assertIn(['undo', 'Cofnij'], q['choices'])
-        self.assertIn('Przypomnienie zapisane', q['note'])
+        self.assertIn('Przypomnę na pulpicie dziś 13:00.', q['note'])
         w.answer(q['id'], 'undo')
         self.assertEqual(w.st['reminders'], [])
         self.assertIn('undone', self.trail())

@@ -306,7 +306,7 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   task, your lost phone, a Genesis note, which alone cannot be taken back), at most two per answer. Everything else,
   and everything with `auto_actions = []`, she only proposes: under her answer the dashboard says in its own words
   exactly what would happen, and it happens after you click *Tak*; a long order has to be scrolled to its end first.
-  *Nie*, three minutes of silence or your next sentence let it go. Every proposal, your decision and the outcome is a line
+  *Nie*, fifteen minutes of silence or your next sentence let it go (a due reminder already after `talk_show_min`). Every proposal, your decision and the outcome is a line
   in `wise-one-actions.jsonl` next to her other files; what cannot be written there is not done. A reminder survives
   a restart, shows also in the quiet hours and during a game (once she is on screen: with `[mascot] in_games = false`
   that is after it) and stays until you click it. `talk_actions` picks the kinds (`[]` = she only talks), a task that
@@ -480,8 +480,8 @@ kliknięcia i omija postać na tapecie (maska holdout).
   zadanie w Vikunji, dzwonienie na telefon i notatkę w Genesis (tej jednej cofnąć się nie da). Najwyżej dwie na
   odpowiedź; `auto_actions = []` znaczy „zawsze pytaj”. Resztę tylko proponuje: wątek T3 Code, wiadomość do wątku,
   zamknięcie zadania, ponowienie builda. Dymek pokazuje słowami dashboardu, co dokładnie się stanie, i dzieje się to
-  dopiero po kliknięciu „Tak” (długie polecenie trzeba najpierw przewinąć do końca). „Nie”, trzy minuty ciszy albo
-  następne zdanie kasują propozycję. Każda propozycja, decyzja i wynik zostają w `wise-one-actions.jsonl`.
+  dopiero po kliknięciu „Tak” (długie polecenie trzeba najpierw przewinąć do końca). „Nie”, kwadrans ciszy albo
+  następne zdanie kasują propozycję (przypomnienie, na które przyszła pora, już po `talk_show_min`). Każda propozycja, decyzja i wynik zostają w `wise-one-actions.jsonl`.
   Przypomnienie przetrwa restart, pokazuje się także w ciszy nocnej i czeka na kliknięcie; odwołuje je
   `wise-one --cancel <id>`. Zadanie bez pasującego projektu trafia do `task_project`, a token musi mieć prawo
   tworzenia zadań (do zamykania i „Cofnij”: edycji). `talk_actions = []` zostawia samą rozmowę.

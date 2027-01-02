@@ -373,7 +373,8 @@ agy = "auto"
 # an answer that needs them takes longer). Nothing else is accepted here. A page she reads is then in the
 # same call as what she knows (the titles of your tasks and threads): [] is the careful choice.
 talk_tools = []
-# Earlier exchanges she is reminded of, minutes an answer stays on screen, the most answers a day.
+# Earlier exchanges she is reminded of, minutes an answer stays on screen (one with a proposal: 15, unless a
+# reminder is due), the most answers a day.
 talk_history = 8
 talk_show_min = 3
 talk_daily = 200

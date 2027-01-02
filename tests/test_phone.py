@@ -131,7 +131,8 @@ class TestServer(Served):
         self.assertEqual(call.cmd[call.cmd.index('--model') + 1], 'claude-opus-5-6')
         self.assertIn('telefonu', call.system)
         self.assertIn('SCIAGA', call.system)
-        self.assertNotIn('dymku', call.system)  # the desktop's rules
+        self.assertNotIn('nad Twoją głową', call.system)  # the desktop's rules
+        self.assertIn('W telefonie\n  odpowiadasz, gdy on pisze', call.system)
         for part in ('Teraz: piątek.', 'EKRAN', 'na pulpicie)', 'Kubek.', 'Co mam?'):
             self.assertIn(part, call.msg)
         self.assertNotIn('Co mam?', ' '.join(call.cmd))  # the command line is readable by every process
@@ -147,7 +148,7 @@ class TestServer(Served):
         desk.answer('A teraz?')
         self.assertIn('w telefonie)\nWłaściciel: Lubię herbatę.', self.calls[-1].msg)
         self.assertIn('1. Lubi herbatę.', self.calls[-1].msg)
-        self.assertIn('dymku', self.calls[-1].system)
+        self.assertIn('nad Twoją głową', self.calls[-1].system)
         self.assertNotEqual(desk._system_path(), self.talker._system_path())  # both run in one process
 
     def test_a_long_answer_is_short_in_the_journal(self):
@@ -447,6 +448,14 @@ class TestPermissionsAndStation(Tmp):
         self.assertIn('Mogła jednak dojść', got['message'])
         self.assertEqual((code, self.http('/wise-one/act', {'id': aid})[0]), (502, 404))
 
+    def test_a_light_that_may_have_followed_can_be_tapped_again(self):
+        self.sec['auto_actions'] = []
+        results = [{'error': 'x', 'sent': True}, {'ok': True}]
+        self.wise.lights.turn = lambda light, on: results.pop(0)
+        light = self.wise.lights.items[0]['id']
+        aid = self.propose({'kind': 'light', 'light': light, 'state': 'on', 'text': 'x'})['homeActions'][0]['id']
+        self.assertEqual([self.http('/wise-one/act', {'id': aid})[0] for _ in range(3)], [502, 200, 404])
+
     def test_a_note_and_a_build_that_may_have_happened_are_not_done_twice(self):
         self.sec['auto_actions'] = []
         self.wise.genesis.add_note = lambda topic, text: {'error': 'TimeoutExpired: …', 'unsure': True}
@@ -607,6 +616,11 @@ class TestPermissionsAndStation(Tmp):
                 {'kind': 'game_restart', 'server': 'enshrouded', 'text': 'Enshrouded'},
             ],
         }
+        whole = self.reply_doc
+        self.reply_doc = dict(whole, home_actions=[{'kind': ['light']}, {'kind': {'a': 1}}])  # not what was asked for, and no reason to fall over
+        code, got = self.http('/wise-one/talk', {'said': 'x'})
+        self.assertEqual((code, got['text'], got['autoActions']), (200, 'Próbuję.', []))
+        self.reply_doc = whole
         code, got = self.http('/wise-one/talk', {
             'said': 'zrób coś dziwnego',
             'gameServers': [{'key': 'minecraft', 'label': 'Minecraft', 'canRestart': True},
@@ -614,7 +628,9 @@ class TestPermissionsAndStation(Tmp):
         })
         self.assertEqual(code, 200)
         self.assertEqual(got['homeActions'], [])
-        self.assertEqual(got['autoActions'], [])
+        self.assertEqual([(a['kind'], a['ok'], a['canUndo']) for a in got['autoActions']],
+                         [(k, False, False) for k in ('thread_reply', 'task_close', 'build_rerun', 'game_restart')])
+        self.assertEqual(got['autoActions'][0]['message'], 'Tego nie zrobię: nie znam wątku T3 „th-unknown”.')
 
     def test_station_token_blocks_restarts_builds_and_transcribe(self):
         code, st = self.http('/wise-one/status', token=self.stacja_token)

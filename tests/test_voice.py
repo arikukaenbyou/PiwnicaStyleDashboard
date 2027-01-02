@@ -48,6 +48,7 @@ class TestWords(unittest.TestCase):
         self.assertEqual(voice.speakable('Patrz [tutaj](https://a.example/x) albo https://b.example/y'), 'Patrz tutaj albo link')
         self.assertEqual(voice.speakable('Jasne — o 18:30, 57%.'), 'Jasne, o 18:30, 57%.')
         self.assertEqual(voice.speakable('26.12.2026'), '26.12.2026')
+        self.assertEqual(voice.speakable('Miłej drogi. :3 Wynik 2:3, o 12:30.'), 'Miłej drogi.  Wynik 2:3, o 12:30.')
 
     def test_sentences(self):
         self.assertEqual(voice.sentences('Hej. Wątek skończył pracę! Zerkniesz?\n- pierwsze\n\n…'),

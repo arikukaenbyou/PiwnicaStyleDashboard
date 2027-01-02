@@ -15,7 +15,8 @@ import time
 from .private import write_bytes
 
 DEFAULT_PROMPT = (
-    'Wise One, Vikunja, Genesis, T3 Code, Piwnica, Home Assistant, Sonnet, Opus, Neon, Proxmox, Luneta, Forgejo.'
+    'Wise One, Vikunja, Genesis, T3 Code, Piwnica, Home Assistant, Sonnet, Opus, Gemini, Neon, Proxmox, Luneta, Forgejo, '
+    'Companion, Blue Archive, NTE.'
 )
 AUDIO_MAX = 4 * 1024 * 1024  # 4 MiB (~2 min of 16 kHz mono WAV)
 START_MAX, REPLY_MAX = 45, 50  # s for loading the model and for one clip: together under the phone's 100 s
