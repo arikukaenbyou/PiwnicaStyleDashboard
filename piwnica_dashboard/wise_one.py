@@ -56,7 +56,7 @@ MAX_REMINDERS = 100
 CHANGED_FOR = 1500  # s: longer than it takes the list of open tasks to come round again
 UNDO = {'find_phone': 'Ucisz'}
 DOING = {'light': 'Przełączam światło…', 'task': 'Dodaję do Vikunji…', 'genesis_note': 'Zapisuję w Genesis…', 'find_phone': 'Dzwonię…'}
-PHONE_EVERY, PHONE_SEEN = 20 * 60, 3600  # s: the phone looks about every 15 min; silent this long, it may be off
+PHONE_EVERY, PHONE_SEEN = 20 * 60, 3600  # s: the phone looks about every 15 min; one that talks to her may have last looked this long ago
 PHONE_ASKS = ('question', 'plan', 'failed')  # threads the phone is told of; a finished one can wait for the desktop
 PHONE_WAITED, PHONE_THREADS = 300, 8  # s a thread waits before the phone hears of it; how many at most
 PROPOSAL_SHOW = 900  # s a proposal waits for its click, as long as on the phone
@@ -351,6 +351,11 @@ class WiseOne:
             return bool(q['put_off'])
         return key.startswith('due:') and q['until'] == FOREVER  # written before the reason was: only a skip did that
 
+    def _settled(self, key, sig, now):
+        """The owner put it off or opened it. Quiet because nobody answered the bubble is another thing: he is away
+        from the desk, which is when the phone matters."""
+        return self.put_off(key, sig, now) or (self.quiet(key, sig, now) and self.st['quiet'][key]['until'] == FOREVER)
+
     def told_tasks(self, now, dues=8, candidates=6):
         """([(task with a date, put off?)], [(task for an agent, put off?)]) she knows of in a conversation: what the
         owner put off or skipped in the bubble comes last."""
@@ -448,9 +453,9 @@ class WiseOne:
 
     # -- the phone rings with the same reminders (phone.py, /wise-one/waiting) -------------------
     def phone_rings(self, now, at=None, there=False):
-        """The phone fetches the reminders and will ring. One set here (not `there`, on the phone) for the time
-        `at` reaches it only with its next look."""
-        if self.phone_rings_at is None or now - self.phone_rings_at > PHONE_SEEN:
+        """The phone fetches the reminders and will ring. One set here (not `there`, on the phone, which looks again at
+        once) for the time `at` reaches it only with its next look, so the last one must not be overdue."""
+        if self.phone_rings_at is None or now - self.phone_rings_at > (PHONE_SEEN if there else PHONE_EVERY):
             return False
         return there or at is None or at - now >= PHONE_EVERY
 
@@ -493,7 +498,7 @@ class WiseOne:
                         'project': str(it.get('project') or 'T3')[:60], 'link': it.get('link') or '', 'at': int(it.get('at') or 0)}
                        for it in t3.get('items') or ()
                        if it['kind'] in kinds and now - (it.get('at') or 0) >= PHONE_WAITED
-                       and not self.quiet(f't3:{it["id"]}', it.get('run'), now)]
+                       and not self._settled(f't3:{it["id"]}', it.get('run'), now)]
             return reminders, threads[:PHONE_THREADS]
 
     def _here(self, path, name=None):

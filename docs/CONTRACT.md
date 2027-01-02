@@ -371,8 +371,8 @@ i odbiera aktualną listę. Telefon dzwoni potem sam, także bez sieci. Token st
 
 | Pole | Typ | Znaczenie |
 |---|---|---|
-| `rings` | bool | telefon może zadzwonić (ma zgodę na powiadomienia). Tylko wtedy Wise One mówi, że przypomni „także w telefonie”, i tylko przez godzinę od ostatniego zapytania |
-| `answered[]` | `{id, at, again}`, do 100 | odpowiedź właściciela w telefonie: `at` to pora, na którą przypomnienie dzwoniło (z poprzedniej odpowiedzi), `again` nowa pora („za 10 minut”); bez `again` przypomnienie jest załatwione i znika też z pulpitu. Gdy na pulpicie zmieniło się w międzyczasie, wpis jest pomijany. Powtórka niczego nie psuje |
+| `rings` | bool | telefon może zadzwonić (ma zgodę na powiadomienia). Tylko wtedy Wise One mówi, że przypomni „na pulpicie i w telefonie”: przy ustawionym w telefonie przez godzinę od ostatniego zapytania, przy ustawionym gdzie indziej przez 20 minut i dla pory za co najmniej 20 minut |
+| `answered[]` | `{id, at, again}`, do 100 | odpowiedź właściciela w telefonie: `at` to pora, na którą przypomnienie dzwoniło (z poprzedniej odpowiedzi), `again` nowa pora („za 10 minut”); bez `again` przypomnienie jest załatwione i znika też z pulpitu. Gdy na pulpicie zmieniło się w międzyczasie, wpis jest pomijany. Powtórka niczego nie psuje. Gdy odpowiedź komputera zginie, telefon poznaje po `reminders[].at` równym swojemu `again`, że jego wpis doszedł |
 
 <!-- przyklad: phone-waiting-answer -->
 ```json
@@ -386,7 +386,7 @@ i odbiera aktualną listę. Telefon dzwoni potem sam, także bez sieci. Token st
 
 `reminders[]` to pełna lista (czasy w sekundach epoki): czego na niej nie ma, tego telefon już nie przypomina. `threads[]` to wątki
 T3 Code, które czekają na właściciela co najmniej 5 minut: pytanie albo zgoda (`question`), plan (`plan`), porażka (`failed`);
-najwyżej 8, bez tych, które odłożył w dymku, i bez zakończonych. `null` znaczy, że komputer nie wie (T3 Code nie odpowiada).
+najwyżej 8, bez tych, które odłożył albo otworzył w dymku, i bez zakończonych (dymek bez odpowiedzi niczego nie odkłada). `null` znaczy, że komputer nie wie (T3 Code nie odpowiada).
 Błędy: 503 `no_home` (bez Wise One na pulpicie) i 503 `state` (nie zapisano odpowiedzi; telefon odda je następnym razem).
 
 `POST /wise-one/transcribe` przyjmuje krótkie nagranie audio (WAV/M4A/OGG/WEBM, do 4 MiB) z telefonu,

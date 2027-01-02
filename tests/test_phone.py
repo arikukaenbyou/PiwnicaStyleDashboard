@@ -434,11 +434,22 @@ class TestPermissionsAndStation(Tmp):
         def item(tid, kind='question', ago=600):
             return {'id': tid, 'kind': kind, 'title': 'T ' + tid, 'project': 'Luneta', 'path': '', 'link': 'https://l/' + tid, 'run': 'r', 'at': NOON - ago}
         self.wise.feed(t3={'items': [item('1'), item('2', 'finished'), item('3', ago=60), item('4', 'failed'), item('5')], 'error': None})
-        self.wise.hush('t3:5', 'r', NOON + 3600)
+        self.wise.hush('t3:5', 'r', NOON + 3600, put_off=True)
         self.assertEqual([(t['id'], t['kind'], t['link']) for t in self.http('/wise-one/waiting', {})[1]['threads']],
                          [('1', 'question', 'https://l/1'), ('4', 'failed', 'https://l/4')])
         self.wise.feed(t3={'items': [], 'error': 'T3 Code state: locked'})
         self.assertIsNone(self.http('/wise-one/waiting', {})[1]['threads'])
+
+    def test_a_bubble_nobody_answered_does_not_hide_the_thread_from_the_phone(self):
+        it = {'id': '1', 'kind': 'question', 'title': 'T', 'project': 'L', 'path': '', 'link': 'https://l', 'run': 'r', 'at': NOON - 600}
+        self.wise.feed(t3={'items': [it], 'error': None})
+        self.assertEqual(self.wise.step(NOON)['kind'], 't3')
+        for m in range(5, 120, 5):
+            self.wise.step(NOON + m * 60)
+            self.now = NOON + m * 60
+            self.assertEqual(len(self.http('/wise-one/waiting', {})[1]['threads']), 1, m)
+        self.wise.hush('t3:1', 'r', 4102444800)  # opened from the bubble
+        self.assertEqual(self.http('/wise-one/waiting', {})[1]['threads'], [])
 
     def test_who_may_ask_for_what_waits(self):
         code, got = self.http('/wise-one/waiting', {}, token=self.stacja_token)
@@ -462,8 +473,10 @@ class TestPermissionsAndStation(Tmp):
         self.assertNotIn('telefon', said('+5m', self.stacja_token))  # too soon for its next look
         self.assertIn(both, said('+1h', self.stacja_token))
         self.assertTrue(any('dzwoni z nimi sam' in f for f in talk.facts(self.wise, NOON, {})))
-        self.now = NOON + 2 * 3600
-        self.assertFalse(self.wise.phone_rings(self.now))
+        for late, here, there in ((15, True, True), (50, False, True), (120, False, False)):
+            now = NOON + late * 60
+            self.assertEqual((self.wise.phone_rings(now, now + 22 * 60), self.wise.phone_rings(now, now + 300, there=True)),
+                             (here, there), late)
 
     def test_the_examples_of_the_contract(self):
         q, a = example('phone-waiting'), example('phone-waiting-answer')
