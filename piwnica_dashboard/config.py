@@ -62,7 +62,7 @@ DEFAULTS = {
                  'stt_python': '', 'stt_models_dir': '',
                  'mic': False, 'mic_key': '<Super>q', 'mic_source': '', 'mic_silence': 4, 'moods': {},
                  'ha_url': '', 'ha_token_file': '~/.config/piwnica-dashboard/home-assistant.token',
-                 'voice': False, 'voice_url': '', 'voice_command': [], 'voice_model': 'tts', 'voice_name': '',
+                 'voice': False, 'voice_url': '', 'voice_command': [], 'voice_guard': [], 'voice_model': 'tts', 'voice_name': '',
                  'voice_volume': 0.8, 'voice_rate': 24000,
                  'voice_asks': True, 'voice_player': [], 'voice_idle_min': 10,
                  'phone_listen': '', 'phone_token_file': '~/.config/piwnica-dashboard/phone.token',
@@ -412,6 +412,9 @@ voice_url = ""
 # voice_idle_min minutes without a word and when a game starts, so the graphics card is free in between.
 voice_command = []
 voice_idle_min = 10
+# Asked right before voice_command: a command of yours that says whether the graphics card is free, 0 = yes, 2 = busy.
+# Busy, or no answer in 10 s: the server is not started and her answer stands in the bubble only. [] = not asked.
+voice_guard = []
 # "model" and "voice" in the request ("" = the server's own voice), and how loud, 0..1 (paplay or pacat).
 voice_model = "tts"
 voice_name = ""

@@ -28,6 +28,8 @@ SENTENCE_MIN = 16  # shorter ones go together with the next: the models stumble 
 TEXT_MAX = 1200
 START_WAIT = 40  # s for the server to load
 SPARE = 0.1  # the part of a sentence to have before it starts, over what the server's speed asks for
+GUARD_WAIT = 10  # s for voice_guard to say whether the graphics card is free
+BUSY = 2  # its exit code for a card that another program has
 FAR_AGAIN = 60  # s before voice_player is tried again after it failed
 PACE = 11  # characters a second, to guess how long a sentence will be
 
@@ -153,15 +155,16 @@ class Clip:
 
 class Voice:
     def __init__(self, sec, on=lambda: True, log=print, speech=speech, alive=alive, popen=subprocess.Popen, which=shutil.which,
-                 clock=time.time, sleep=time.sleep):
+                 clock=time.time, sleep=time.sleep, run=subprocess.run):
         # on(): may she be heard right now (the switch in the config, no game)
         self.sec, self.on, self.log, self.popen, self.which = sec, on, log, popen, which
-        self.speech, self.alive, self.clock, self.sleep = speech, alive, clock, sleep
+        self.speech, self.alive, self.clock, self.sleep, self.run = speech, alive, clock, sleep, run
         self.url = sec['voice_url']
         self.jobs, self.clips = queue.Queue(), queue.Queue()
         self.turn = 0  # what was made for an earlier turn is not played any more
         self.server = self.playing = self.error = None
         self.used, self.closed, self.warm = clock(), False, False
+        self.refused, self.busy = None, False  # voice_guard: the turn it said no to; another program has the graphics card
         self.here_until, self.far_down = 0, False  # voice_player failed: this computer's own speakers till then
         self.pace = 1.3  # seconds the server needs for a second of speech, as measured on the last sentence
         self.lock = threading.Lock()
@@ -246,6 +249,8 @@ class Voice:
             self._trouble(f'no speech server at {self.url}')
             return False
         if self.server is None or self.server.poll() is not None:
+            if not self._card_free() or self.closed or not self.allowed():  # a game may have started meanwhile
+                return False
             self.warm = False
             try:
                 self.server = self.popen([os.path.expanduser(c) for c in cmd], stdin=subprocess.DEVNULL,
@@ -265,6 +270,34 @@ class Voice:
         self._trouble(f'the speech server did not answer in {START_WAIT} s')
         self._stop_server()
         return False
+
+    def _card_free(self):
+        """[wise_one] voice_guard, asked right before the server would start: 0 = the graphics card is free. With any other
+        answer, or none, she has only the bubble: two models at once on one card are worse than her silence."""
+        cmd = self.sec.get('voice_guard') or []
+        if not cmd:
+            return True
+        turn = self.turn
+        if self.refused == turn:  # asked once for an answer, not for each of its sentences
+            return False
+        code = trouble = None
+        try:
+            code = self.run([os.path.expanduser(c) for c in cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=GUARD_WAIT).returncode
+        except subprocess.TimeoutExpired:
+            trouble = f'voice_guard did not answer in {GUARD_WAIT} s'
+        except OSError as e:
+            trouble = f'voice_guard: {e}'
+        if code not in (None, 0, BUSY):
+            trouble = f'voice_guard ended with {code}'
+        if code != 0:
+            self.refused = turn
+        if code == BUSY and not self.busy:  # no trouble, only worth a line
+            self.log('piwnica-dashboard: voice: the graphics card is busy, answering in the bubble only')
+        self.busy = code == BUSY
+        if code != 0:  # a yes says nothing about the server yet
+            self._trouble(trouble)
+        return code == 0
 
     def _ask(self, text):
         return self.speech(self.url, dict(

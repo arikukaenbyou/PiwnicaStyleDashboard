@@ -337,7 +337,9 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
 - **Her voice (optional):** `voice = true` with `voice_url` reads her answers aloud: any speech server on this computer
   with OpenAI's `POST /v1/audio/speech` (streamed PCM, or a WAV), over http or on a Unix socket. It gets the words of
   her answers, so keep it local. With `voice_command` the dashboard starts the server when you write to her and stops
-  it after `voice_idle_min` minutes without a word, so the graphics card is free in between. An answer is read
+  it after `voice_idle_min` minutes without a word, so the graphics card is free in between. `voice_guard`, a command of
+  your own, is asked right before that start: 0 = the card is free, 2 = another program has it, and then (or without an
+  answer in 10 s) she answers in the bubble only. An answer is read
   sentence by sentence, each while the rest of it is being made; a click on the bubble or your next sentence stops her. Her own questions are read too (`voice_asks` — `true`, `false`, or a list of kinds like `["remind", "t3", "due", "task", "start", "daily"]`, picked up live without a restart), each once
   and only while somebody is at the computer, using a short spoken form (for T3 threads, just the project name and question type, without active window names). `voice_player` sends the sound to another speaker, over ssh for
   example. She is silent in `quiet_hours`, during
@@ -510,7 +512,8 @@ kliknięcia i omija postać na tapecie (maska holdout).
   więc restart nie powtarza podsumowania; `rhythm = false` wyłącza oba.
 - **Głos (`voice`, `voice_url`, `voice_command`):** czyta jej odpowiedzi na głos przez serwer mowy na tym komputerze
   (`POST /v1/audio/speech`, strumień PCM albo WAV; http albo gniazdo `unix:/ścieżka`). Dashboard sam go odpala, gdy do niej piszesz,
-  i zatrzymuje po `voice_idle_min` minutach ciszy oraz przy starcie gry. Klik w dymek albo następne zdanie przerywa
+  i zatrzymuje po `voice_idle_min` minutach ciszy oraz przy starcie gry. Tuż przed startem pyta Twoje polecenie `voice_guard`, czy
+  karta graficzna jest wolna (kod 0 = wolna, 2 = zajęta); przy zajętej albo bez odpowiedzi w 10 s odpowiada tylko w dymku. Klik w dymek albo następne zdanie przerywa
   czytanie. Czyta też swoje pytania (`voice_asks`: `true`, `false` albo lista kategorii np. `["remind", "t3", "due", "task", "start", "daily"]`, odczytywana na żywo bez restartu), każde raz i tylko, gdy ktoś siedzi przy komputerze, w krótkiej wersji głosowej (przy wątkach T3 sam projekt i rodzaj pytania, bez nazwy aktywnego okna).
   `voice_player` wysyła dźwięk na inny głośnik, np. przez ssh. Milczy w `quiet_hours`, w grze i przy pełnym ekranie; `voice = false` ucisza ją od razu, bez restartu.
   Głosu ani modelu nie ma w repo.
