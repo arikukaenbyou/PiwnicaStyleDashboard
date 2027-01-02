@@ -1,13 +1,15 @@
 name: tests
 # push tylko dla main i tagów: gałąź robocza z PR-em dostawała dwa identyczne przebiegi (push + pull_request).
 # Selekcja w scripts/affected_tests.py uruchamia tylko dotknięte moduły testowe; pełny bieg przy zmianie
-# plików globalnych, ręcznie lub co 5. / większe wydanie (vX.0.0, vX.{5k}.0, vX.Y.{5k}).
+# plików globalnych, ręcznie, co tydzień (harmonogram) lub co 5. / większe wydanie (vX.0.0, vX.{5k}.0, vX.Y.{5k}).
 on:
   push:
     branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -19,7 +21,9 @@ jobs:
     # runner Forgejo nie, więc musi być w obrazie.
     steps:
       - name: Base tools (git, node, python)
-        run: pacman -Sy --noconfirm --needed git nodejs python
+        # Pełna aktualizacja, nie -Sy: częściowy upgrade na rolling Archu wywala się na konflikcie
+        # openssl/openssl-3 (libcrypto.so.3 należy do starego pakietu w obrazie).
+        run: pacman -Syu --noconfirm --needed git nodejs python curl ca-certificates
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
@@ -29,6 +33,9 @@ jobs:
           ZDARZENIE: ${{ github.event_name }}
           REF: ${{ github.ref }}
           BAZA_PR: ${{ github.base_ref }}
+          TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
         run: |
           set -uo pipefail
           pelny() {
@@ -36,6 +43,18 @@ jobs:
             exit 0
           }
           if [ "$ZDARZENIE" = workflow_dispatch ]; then pelny; fi
+          # Merge na main, którego drzewo jest identyczne z zielonym PR-em: nic do powtórzenia.
+          if [ "$ZDARZENIE" = push ] && [ "$REF" = "refs/heads/main" ]; then
+            galaz="$(git rev-parse -q --verify 'HEAD^2' 2>/dev/null || true)"
+            if [ -n "$galaz" ] \
+               && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$galaz^{tree}")" ] \
+               && curl -fsS -m 20 -H "Authorization: token ${TOKEN:-}" "$API/repos/$REPO/commits/$galaz/statuses?limit=100" 2>/dev/null \
+                  | python3 -c 'import json,sys; s=json.load(sys.stdin); b=[x for x in s if x.get("context")=="tests / test (pull_request)" and x.get("status")!="pending"]; b.sort(key=lambda x: x.get("id",0), reverse=True); sys.exit(0 if b and b[0].get("status")=="success" else 1)' 2>/dev/null; then
+              echo "PR sprawdził to samo drzewo na zielono: pomijam powtórkę na main." >&2
+              printf 'kod=false\nfull=false\nrender=false\ntest_count=0\ntest_files=\n' | tee -a "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           zmienione=""
           if [ "$ZDARZENIE" = pull_request ] && [ -n "$BAZA_PR" ]; then
             git fetch -q --depth=1 origin "$BAZA_PR" || pelny
