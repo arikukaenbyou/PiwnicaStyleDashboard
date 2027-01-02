@@ -37,7 +37,7 @@ AUDIO_MAX = stt.AUDIO_MAX
 RULES_MAX, CONTEXT_MAX, TEXT_MAX, ACTIONS_MAX, HOME_ACTIONS_MAX = 12000, 16000, 4000, 8, 4
 PENDING_TTL, PENDING_MAX = 900, 50  # 15 min for a proposed home action or undo to be tapped on the phone
 CLIENT_WAIT = 95  # s the phone waits for an answer: what comes later nobody sees, so nothing is done on its own then
-TAKES, TAKES_LONG = 15, {'find_phone': 60, 'remind': 1}  # s an action done on its own may take before its result is known
+TAKES, TAKES_LONG = 15, {'find_phone': 60, 'light': 27, 'remind': 1}  # s an action done on its own may take before its result is known
 CONNECTIONS = 8  # at once, whoever is behind them: more are closed unheard
 RETRY = 30  # s between two tries to listen on an address this computer does not have yet
 MODELS = (
@@ -114,7 +114,8 @@ def home_rules(kinds, auto=()):
     if not kinds:
         return ''
     return ('\nAkcje domowe i T3 Code (pole home_actions — lista, zwykle 0 lub 1 element, najwyżej 4). '
-            + actions.how(kinds, auto, 'dotknięciu przycisku w telefonie') + '\n'
+            + actions.how(kinds, auto, 'dotknięciu przycisku w telefonie')
+            + (f' Od razu najwyżej {actions.AUTO_MAX} na odpowiedź, następne czekają na dotknięcie.' if any(k in auto for k in kinds) else '') + '\n'
             + ''.join(actions.FIELDS[k] for k in kinds if k in actions.FIELDS))
 
 
@@ -392,7 +393,7 @@ class Phone:
             if why:
                 self.wise._trace('refused', aid, now, kind=str(raw.get('kind'))[:20], why=why,
                                  text=actions.clean(raw.get('text'), actions.TEXT_MAX), where=where)
-                if raw.get('kind') in actions.NAMES:  # her words promise it: the owner hears that it will not be
+                if raw.get('kind') in actions.KINDS:  # her words promise it: the owner hears that it will not be
                     auto_done.append({'id': aid, 'kind': raw['kind'], 'ok': False, 'message': f'Tego nie zrobię: {why}.',
                                       'canUndo': False})
                 continue

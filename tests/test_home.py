@@ -129,6 +129,9 @@ class TestLights(AtHome):
         slow = home.Lights(self.url, self.token, clock=lambda: self.now, sleep=lambda s: setattr(self, 'now', self.now + home.AGAIN))
         self.assertIn('error', slow.turn('light.kuchnia', False))
         self.assertEqual(len(self.switched()), 5)  # it took too long already: he is waiting
+        answers = [{'error': 'x', 'sent': True, 'ignored': True}, {'error': 'ConnectionRefusedError'}]
+        self.lights._turn = lambda light, on: answers.pop(0)
+        self.assertEqual(self.lights.turn('light.kuchnia', False), {'error': 'ConnectionRefusedError', 'sent': True})
 
     def test_nothing_but_a_light_is_ever_switched(self):
         for odd in ('switch.piekarnik', 'all', 'light.all lights', 'light.a,switch.b', 'light.', 'light.x\n', '', None, ['light.x']):

@@ -67,7 +67,7 @@ FIELDS = {
               'zapis jak w "remind".\n',
     'thread_reply': '  - kind "thread_reply" to wysłanie krótkiej odpowiedzi do istniejącego wątku T3 Code z listy w danych '
                     '(t3 thread send). thread: dokładne id wątku z danych; text: treść wiadomości dla agenta. Zawsze czeka na potwierdzenie.\n',
-    'light': '  - kind "light" to jedno światło w domu, zapalone albo zgaszone od razu. light: jego identyfikator z listy '
+    'light': '  - kind "light" to zapalenie albo zgaszenie jednego światła w domu, bez ustawiania pory. light: jego identyfikator z listy '
              'świateł w danych, przepisany dokładnie; state: "on" albo "off"; text: nazwa światła. Dopasuj nazwę i '
              'pokój; gdy żadne nie pasuje albo pasuje kilka, powiedz, jakie światła tam widzisz, i dopytaj. '
              'Innych urządzeń, jasności, barwy ani kilku świateł naraz nie umiesz.\n',

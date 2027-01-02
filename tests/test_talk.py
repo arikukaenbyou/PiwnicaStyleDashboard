@@ -414,8 +414,10 @@ class TestFacts(Tmp):
                        {'id': 2, 'title': 'Faktura', 'due': NOON + 3600, 'overdue': False}],
                'candidates': [cand(), dict(cand(944), title='Inne')], 'error': None, 'at': NOON - 600}
         w.feed(vik=vik)
-        w.hush('due:1', NOON - 86400, NOON + 86400)
-        w.hush('task:943', cand()['updated'], NOON + 86400)
+        w.hush('due:2', NOON + 3600, NOON + 86400)  # nobody answered: that is not "put off"
+        w.hush('task:944', cand()['updated'], NOON + 86400)
+        w.hush('due:1', NOON - 86400, NOON + 86400, put_off=True)
+        w.hush('task:943', cand()['updated'], NOON + 86400, put_off=True)
         self.assertEqual(talk.facts(w, NOON)[1:], [
             'Terminy z Vikunji:', '- #2 „Faktura”: termin dziś 13:00',
             '- #1 „Rozliczenie”: termin minął wczoraj 12:00 (odłożone w dymku)',

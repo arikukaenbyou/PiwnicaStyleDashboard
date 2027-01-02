@@ -315,6 +315,17 @@ class TestDoing(Tmp):
         w.recover()
         self.assertEqual(len(w.st['notes']), 1)
 
+    def test_a_start_nobody_is_sure_of_is_not_written_down_as_failed(self):
+        w = self.make()
+        self.launch_result = {'error': 'TimeoutExpired: 120 s', 'unsure': True}
+        q = self.ask(w, {'kind': 'thread', 'repo': 'luneta', 'model': 'sonnet', 'text': 'Popraw', 'more': 'Popraw testy.'})
+        w.answer(q['id'], next(c[0] for c in q['choices'] if c[0].startswith('model:') or c[0] == 'yes'))
+        w.step()
+        while self.jobs:
+            self.jobs.pop()()
+        self.assertEqual(self.trail()[-1], 'unknown')
+        self.assertIn('nie wiadomo, czy się udało (TimeoutExpired: 120 s)', '\n'.join(actions.lines(w.journal, w.clock())))
+
     def test_an_order_starts_a_thread_on_the_model_that_was_picked(self):
         w = self.make()
         w.limits = [{'label': 'week', 'pct': 95.0}]

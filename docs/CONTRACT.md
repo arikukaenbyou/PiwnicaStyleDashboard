@@ -353,7 +353,8 @@ flagę `requiresBiometric: true` (a dla `game_restart` również `clientSide: tr
 aplikacja). Zatwierdzenie dotknięciem wysyła `POST /wise-one/act` z `{"id": "<id>"}` (opcjonalnie `model` dla `thread`
 albo `clientResult` dla `game_restart`; wykonanie jednorazowe, z pełnym wpisem w `wise-one-actions.jsonl`).
 Po 502 tę samą akcję można zatwierdzić jeszcze raz, chyba że komunikat mówi, że mogła się jednak udać: wtedy drugie
-dotknięcie dostaje 404, żeby nic nie powstało dwa razy. Nieudane `undo` zawsze można powtórzyć. `game_restart` bez
+dotknięcie dostaje 404, żeby nic nie powstało dwa razy. Wyjątek to `light`: światło można zatwierdzić jeszcze raz także po
+niepewnym wyniku, bo powtórka niczego nie dubluje. Nieudane `undo` zawsze można powtórzyć. `game_restart` bez
 `clientResult` dostaje 400 i zostaje do zatwierdzenia. `clientResult` to `{"ok": bool, "message": tekst, "unsure": bool}`;
 `unsure: true` znaczy, że serwer mógł się jednak zrestartować (w dzienniku: nie wiadomo). Po `ok: false` tę samą akcję
 można zatwierdzić jeszcze raz, z wynikiem następnej próby.

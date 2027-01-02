@@ -122,6 +122,8 @@ class Lights:
         if r.pop('ignored', False) and self.clock() - t0 < AGAIN:
             r = self._turn(light, on)
             r.pop('ignored', None)
+            if 'ok' not in r:
+                r['sent'] = True  # the first order did go out, whatever became of the second
         return r
 
     def _turn(self, light, on):

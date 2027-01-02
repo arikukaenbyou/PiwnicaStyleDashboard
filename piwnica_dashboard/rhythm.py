@@ -127,6 +127,7 @@ def build(part, now, t3=None, vik=None, panels=None, reminders=(), launched=()):
     waiting = [it for it in (t3.get('items') or ()) if isinstance(it, dict)]
     working = int(t3.get('working') or 0)
     due = [d for d in (vik.get('due') or ()) if isinstance(d, dict)]
+    put_off = int(vik.get('put_off') or 0)  # left out of `due`, and no reason to say that nothing is open
     overdue = [d for d in due if d.get('overdue')]
     due_today = [d for d in due if not d.get('overdue') and _is_today(d.get('due'), now)]
     rem_today = sorted((r for r in (reminders or ()) if isinstance(r, dict) and _is_today(r.get('at'), now)
@@ -138,11 +139,15 @@ def build(part, now, t3=None, vik=None, panels=None, reminders=(), launched=()):
     unknown += [name for key, name in PANELS.items() if _blind((panels or {}).get(key))]
 
     if part == 'evening':
-        return _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds, unknown)
-    return _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_now, updates, builds, unknown)
+        return _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds, unknown, put_off)
+    return _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_now, updates, builds, unknown, put_off)
 
 
-def _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_now, updates, builds, unknown=()):
+def _but_put_off(n):
+    return f'Poza tym, co odłożone ({_plural(n, "termin", "terminy", "terminów")}), nic pilnego'
+
+
+def _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_now, updates, builds, unknown=(), put_off=0):
     lines, spoken = [], []
 
     if fixed_today:
@@ -206,7 +211,8 @@ def _morning(waiting, working, overdue, due_today, rem_today, fixed_today, top_n
         lines.append(f'{", ".join(unknown)}: brak świeżych danych.')
         spoken.append(f'Nie mam teraz świeżych danych z: {", ".join(unknown)}.')
     if not lines:
-        text = 'Dzień dobry! Dziś czysto — bez zaległych terminów, czekających wątków ani alertów.'
+        text = (f'Dzień dobry! {_but_put_off(put_off)}: żaden wątek nie czeka i nie ma alertów.' if put_off else
+                'Dzień dobry! Dziś czysto — bez zaległych terminów, czekających wątków ani alertów.')
         return {'head': 'Plan na dziś', 'text': text, 'say': text, 'mood': 'happy'}
 
     mood = 'worried' if overdue or any(u.get('status') == 'critical' for u in updates) or builds else 'happy'
@@ -220,7 +226,7 @@ def _started(n):
     return f'ruszyły {n} wątki' if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else f'ruszyło {n} wątków'
 
 
-def _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds, unknown=()):
+def _evening(now, waiting, working, overdue, due_today, rem_today, launched, updates, builds, unknown=(), put_off=0):
     lines, spoken = [], []
     done_today = [x for x in (launched or ()) if isinstance(x, dict) and _is_today(x.get('at'), now)]
     if done_today:
@@ -253,8 +259,9 @@ def _evening(now, waiting, working, overdue, due_today, rem_today, launched, upd
         lines.append(f'W T3 nadal {_form(working, "działa", "działają", "działa")} {threads}.')
         spoken.append(f'W T3 {_form(working, "pracuje", "pracują", "pracuje")} jeszcze {threads}.')
     elif not unknown:
-        lines.append('Wszystko pilne na dziś wygląda na domknięte.')
-        spoken.append('Wszystko pilne na dziś wygląda na domknięte.')
+        calm = f'{_but_put_off(put_off)} nie wisi.' if put_off else 'Wszystko pilne na dziś wygląda na domknięte.'
+        lines.append(calm)
+        spoken.append(calm)
 
     if unknown:
         lines.append(f'{", ".join(unknown)}: brak świeżych danych.')

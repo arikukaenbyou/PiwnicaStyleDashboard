@@ -337,17 +337,28 @@ class WiseOne:
         q = self.st['quiet'].get(key)
         return bool(q) and q.get('sig') == sig and q.get('until', 0) > now
 
+    def put_off(self, key, sig, now):
+        """The owner himself put this question off or skipped it. It may also be quiet because nobody answered, it was
+        opened, or triage found the task not ready: he has not decided anything about it then."""
+        if not self.quiet(key, sig, now):
+            return False
+        q = self.st['quiet'][key]
+        if 'put_off' in q:
+            return bool(q['put_off'])
+        return key.startswith('due:') and q['until'] == FOREVER  # written before the reason was: only a skip did that
+
     def told_tasks(self, now, dues=8, candidates=6):
         """([(task with a date, put off?)], [(task for an agent, put off?)]) she knows of in a conversation: what the
         owner put off or skipped in the bubble comes last."""
         with self.lock:
             vik = self.vik or {}
-            due = [(d, self.quiet(f'due:{d["id"]}', d['due'], now)) for d in vik.get('due') or ()]
-            cands = [(c, self.quiet(f'task:{c["id"]}', c.get('updated'), now)) for c in vik.get('candidates') or ()]
+            due = [(d, self.put_off(f'due:{d["id"]}', d['due'], now)) for d in vik.get('due') or ()]
+            cands = [(c, self.put_off(f'task:{c["id"]}', c.get('updated'), now)) for c in vik.get('candidates') or ()]
         return sorted(due, key=lambda x: x[1])[:dues], sorted(cands, key=lambda x: x[1])[:candidates]
 
-    def hush(self, key, sig, until):
-        self.st['quiet'][key] = {'sig': sig, 'until': until, 'set': self.clock()}
+    def hush(self, key, sig, until, put_off=False):
+        """Not asked again until then. `put_off`: because the owner said so."""
+        self.st['quiet'][key] = {'sig': sig, 'until': until, 'set': self.clock(), 'put_off': put_off}
 
     def prune(self, now):
         """Old entries out of the state file (answered long ago, launched more than a week ago)."""
@@ -455,8 +466,10 @@ class WiseOne:
             return None
         if self.quiet(f'daily:{part}:{day}', day, now):
             return None
-        vik = dict(self.vik or {})  # what the owner put off in the bubble is not counted against him again
-        vik['due'] = [d for d in vik.get('due') or () if not self.quiet(f'due:{d.get("id")}', d.get('due'), now)]
+        vik = dict(self.vik or {})  # what the owner put off past this day is only counted
+        midnight = at_clock(now, 0, 0, 1)
+        vik['due'] = [d for d in vik.get('due') or () if not self.put_off(f'due:{d.get("id")}', d.get('due'), midnight)]
+        vik['put_off'] = len((self.vik or {}).get('due') or ()) - len(vik['due'])
         doc = rhythm.build(part, now, t3=self.t3, vik=vik, panels=self.panels,
                            reminders=self.st['reminders'], launched=self.st['launched'])
         choices = ([('reply', 'Porozmawiaj')] if self.talker is not None else []) + [('ok', 'OK')]
@@ -815,11 +828,12 @@ class WiseOne:
             out.append('Projekty w Vikunji: ' + ', '.join(list(self._projects())[:60]) + '.')
         if 'task_close' in on:
             told = {x['id'] for rows in self.told_tasks(now) for x, _ in rows}  # with their dates, above
-            tasks = {tid: title for tid, title in self._tasks().items() if tid not in told}
+            known = self._tasks()
+            tasks = {tid: title for tid, title in known.items() if tid not in told}
             if tasks:
                 out.append('Inne otwarte zadania w Vikunji (też do zamknięcia po numerze): '
                            + ', '.join(f'#{tid} „{actions.clean(title, 60)}”' for tid, title in list(tasks.items())[:20]) + '.'
-                           + (f' Otwartych jest więcej ({len(tasks)}): zamkniesz też inne, gdy właściciel poda numer.'
+                           + (f' Wszystkich otwartych jest {len(known)}: zamkniesz też inne, gdy właściciel poda numer.'
                               if len(tasks) > 20 else ''))
         if 'thread' in on:
             out.append('Repozytoria na tym komputerze: ' + ', '.join(list(self._repos())[:60]) + '.')
@@ -1388,14 +1402,15 @@ class WiseOne:
             self.hush(key, sig, FOREVER if kind == 't3' else now + 6 * 3600)
             return [('open', q['link'])] if q.get('link') else []
         if choice == 'later':
-            self.hush(key, sig, now + 3600)
+            self.hush(key, sig, now + 3600, put_off=True)
         elif choice == 'tomorrow':
             if kind == 'start':
                 self._reschedule(q['task'], tomorrow)
             else:
-                self.hush(key, sig, tomorrow)
+                self.hush(key, sig, tomorrow, put_off=True)
         elif choice == 'skip':
-            self.hush(key, sig, FOREVER if kind in ('t3', 'due') else now + float(self.sec.get('skip_task_h', 24)) * 3600)
+            self.hush(key, sig, FOREVER if kind in ('t3', 'due') else now + float(self.sec.get('skip_task_h', 24)) * 3600,
+                      put_off=True)
             if kind == 'task':
                 self.st['last_propose'] = now
         elif choice == 'plan' and kind == 'due':
@@ -1510,7 +1525,8 @@ class WiseOne:
                         maybe = ' Mógł jednak ruszyć: zajrzyj do T3.' if r.get('unsure') else ''
                         if s.get('order'):
                             self._finish(s.get('aid') or '?', 'thread', False,
-                                         f'Nie udało się odpalić {named(s)}: {r.get("error")}'[:260] + maybe, error=r.get('error'))
+                                         f'Nie udało się odpalić {named(s)}: {r.get("error")}'[:260] + maybe,
+                                         unsure=bool(r.get('unsure')), error=r.get('error'))
                         else:
                             self.st['notes'].append({'at': t, 'head': 'Nie ruszyło',
                                                      'text': f'Nie udało się odpalić #{s["id"]}: {r.get("error")}'[:200] + maybe})

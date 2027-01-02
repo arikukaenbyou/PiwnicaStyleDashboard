@@ -448,6 +448,14 @@ class TestPermissionsAndStation(Tmp):
         self.assertIn('Mogła jednak dojść', got['message'])
         self.assertEqual((code, self.http('/wise-one/act', {'id': aid})[0]), (502, 404))
 
+    def test_a_light_that_may_have_followed_can_be_tapped_again(self):
+        self.sec['auto_actions'] = []
+        results = [{'error': 'x', 'sent': True}, {'ok': True}]
+        self.wise.lights.turn = lambda light, on: results.pop(0)
+        light = self.wise.lights.items[0]['id']
+        aid = self.propose({'kind': 'light', 'light': light, 'state': 'on', 'text': 'x'})['homeActions'][0]['id']
+        self.assertEqual([self.http('/wise-one/act', {'id': aid})[0] for _ in range(3)], [502, 200, 404])
+
     def test_a_note_and_a_build_that_may_have_happened_are_not_done_twice(self):
         self.sec['auto_actions'] = []
         self.wise.genesis.add_note = lambda topic, text: {'error': 'TimeoutExpired: …', 'unsure': True}
@@ -590,6 +598,11 @@ class TestPermissionsAndStation(Tmp):
                 {'kind': 'game_restart', 'server': 'enshrouded', 'text': 'Enshrouded'},
             ],
         }
+        whole = self.reply_doc
+        self.reply_doc = dict(whole, home_actions=[{'kind': ['light']}, {'kind': {'a': 1}}])  # not what was asked for, and no reason to fall over
+        code, got = self.http('/wise-one/talk', {'said': 'x'})
+        self.assertEqual((code, got['text'], got['autoActions']), (200, 'Próbuję.', []))
+        self.reply_doc = whole
         code, got = self.http('/wise-one/talk', {
             'said': 'zrób coś dziwnego',
             'gameServers': [{'key': 'minecraft', 'label': 'Minecraft', 'canRestart': True},
