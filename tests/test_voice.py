@@ -317,6 +317,55 @@ class TestVoice(unittest.TestCase):
         self.assertEqual(say(), ['ssh'])
         self.assertEqual(self.procs[0].stdin.got, SECOND * 3)
 
+    def test_the_other_speaker_connects_while_she_thinks(self):
+        v = self.voice(voice_player=['ssh', 'play'], voice_player_wake=['ssh', 'connect'])
+        asked, code = [], 3
+
+        def run(cmd, **kw):
+            asked.append(cmd)
+            return SimpleNamespace(returncode=code)
+        v.run, start = run, v.popen
+
+        def popen(cmd, **kw):
+            p = start(cmd, **kw)
+            p.wait = lambda timeout=None: 0
+            return p
+        v.popen = popen
+
+        def say():
+            self.procs.clear()
+            v.say('Halo, halo, słychać mnie?')
+            self.run_jobs(v)
+            v.play(v.clips.get())
+            return [os.path.basename(p.cmd[0]) for p in self.procs]
+        v.wake()
+        v.waking.join()
+        self.t += voice.FAR_WAKE + 1  # she thought for long
+        self.assertEqual(say(), ['paplay'])  # off: no second try of a speaker just known to be missing
+        self.assertEqual(asked, [['ssh', 'connect']])  # one question for the key and the answer
+        self.assertEqual(len(self.logged), 1)
+        code = 0
+        self.t += voice.FAR_WAKE + 1  # switched on meanwhile, long before FAR_AGAIN is over
+        v.wake()
+        self.assertEqual(say(), ['ssh'])
+        self.assertEqual(self.procs[0].stdin.got, SECOND * 3)
+        self.assertEqual((len(asked), len(self.logged), v.error), (2, 2, None))
+
+    def test_a_connecting_speaker_is_waited_for(self):
+        v = self.voice(voice_player=['ssh', 'play'], voice_player_wake=['ssh', 'connect'])
+        v.here_until, there = self.t + 60, threading.Event()
+
+        def run(cmd, **kw):
+            there.wait(5)
+            return SimpleNamespace(returncode=0)
+        v.run = run
+        v.wake()
+        v.say('Halo, halo, słychać mnie?')
+        self.run_jobs(v)
+        threading.Timer(0.1, there.set).start()
+        v.play(v.clips.get())
+        self.assertEqual([os.path.basename(p.cmd[0]) for p in self.procs], ['ssh'])
+
     def test_a_player_that_cannot_start_and_one_that_dies_half_way(self):
         v = self.voice(voice_player=['nope'])
         start = v.popen

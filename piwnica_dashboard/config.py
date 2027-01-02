@@ -65,7 +65,7 @@ DEFAULTS = {
                  'ha_url': '', 'ha_token_file': '~/.config/piwnica-dashboard/home-assistant.token',
                  'voice': False, 'voice_url': '', 'voice_command': [], 'voice_guard': [], 'voice_model': 'tts', 'voice_name': '',
                  'voice_volume': 0.8, 'voice_rate': 24000,
-                 'voice_asks': True, 'voice_player': [], 'voice_idle_min': 10,
+                 'voice_asks': True, 'voice_player': [], 'voice_player_wake': [], 'voice_idle_min': 10,
                  'phone_listen': '', 'phone_token_file': '~/.config/piwnica-dashboard/phone.token',
                  'phone_station_token_file': '~/.config/piwnica-dashboard/station.token', 'phone_model': '',
                  'phone_models': [],
@@ -434,6 +434,10 @@ voice_asks = true
 # [] = paplay here.
 # voice_player = ["ssh", "-o", "ConnectTimeout=3", "speaker", "aplay -q -t raw -f S16_LE -c 1 -r {rate}"]
 voice_player = []
+# A command that connects that speaker, 0 = it is ready. Started when you write or speak to her, so a speaker you have just
+# switched on is there for the answer; the answer waits for it, 15 s at most. [] = the speaker is always there.
+# voice_player_wake = ["ssh", "-o", "ConnectTimeout=3", "speaker", "bluetoothctl connect AA:BB:CC:DD:EE:FF"]
+voice_player_wake = []
 # Talking to her from your phone (the Companion app): this computer's address on the home network, "address" or
 # "address:port" (8791), where she answers with the same persona, memory and Claude login. Only private addresses
 # get in and only with the token in phone_token_file: `piwnica-dashboard phone` makes one and shows it as a QR code.

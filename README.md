@@ -348,7 +348,7 @@ sight. This is your own doing, so it shows at once: in the quiet hours, during a
   answer in 10 s) she answers in the bubble only. An answer is read
   sentence by sentence, each while the rest of it is being made; a click on the bubble or your next sentence stops her. Her own questions are read too (`voice_asks` — `true`, `false`, or a list of kinds like `["remind", "t3", "due", "task", "start", "daily"]`, picked up live without a restart), each once
   and only while somebody is at the computer, using a short spoken form (for T3 threads, just the project name and question type, without active window names). `voice_player` sends the sound to another speaker, over ssh for
-  example. She is silent in `quiet_hours`, during
+  example, and `voice_player_wake` connects it (a Bluetooth one, say) while she thinks. She is silent in `quiet_hours`, during
   a game and over anything fullscreen, and `voice = false` silences her at once, without a restart. No voice and no
   model come with the dashboard.
 - **The microphone (optional):** with `mic = true` you hold `mic_key` (Super+Q), speak and let go: the words go to her as
@@ -521,7 +521,7 @@ kliknięcia i omija postać na tapecie (maska holdout).
   i zatrzymuje po `voice_idle_min` minutach ciszy oraz przy starcie gry. Tuż przed startem pyta Twoje polecenie `voice_guard`, czy
   karta graficzna jest wolna (kod 0 = wolna, 2 = zajęta); przy zajętej albo bez odpowiedzi w 10 s odpowiada tylko w dymku. Klik w dymek albo następne zdanie przerywa
   czytanie. Czyta też swoje pytania (`voice_asks`: `true`, `false` albo lista kategorii np. `["remind", "t3", "due", "task", "start", "daily"]`, odczytywana na żywo bez restartu), każde raz i tylko, gdy ktoś siedzi przy komputerze, w krótkiej wersji głosowej (przy wątkach T3 sam projekt i rodzaj pytania, bez nazwy aktywnego okna).
-  `voice_player` wysyła dźwięk na inny głośnik, np. przez ssh. Milczy w `quiet_hours`, w grze i przy pełnym ekranie; `voice = false` ucisza ją od razu, bez restartu.
+  `voice_player` wysyła dźwięk na inny głośnik, np. przez ssh, a `voice_player_wake` łączy go (np. Bluetooth), zanim odpowie. Milczy w `quiet_hours`, w grze i przy pełnym ekranie; `voice = false` ucisza ją od razu, bez restartu.
   Głosu ani modelu nie ma w repo.
 - **Mikrofon (`mic`, `mic_key`, `mic_source`, `mic_silence`):** przytrzymujesz Super+Q, mówisz i puszczasz, a zdanie trafia do
   niej tak jak wpisane. W dymku stoi „Słucham…”, gdy mikrofon jest otwarty, a potem „Rozpoznaję…”. Mowę rozpoznaje

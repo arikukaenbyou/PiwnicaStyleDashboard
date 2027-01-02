@@ -31,6 +31,7 @@ SPARE = 0.1  # the part of a sentence to have before it starts, over what the se
 GUARD_WAIT = 10  # s for voice_guard to say whether the graphics card is free
 BUSY = 2  # its exit code for a card that another program has
 FAR_AGAIN = 60  # s before voice_player is tried again after it failed
+FAR_WAKE = 15  # s for voice_player_wake to connect the speaker, and for which its answer holds
 PACE = 11  # characters a second, to guess how long a sentence will be
 
 
@@ -166,6 +167,7 @@ class Voice:
         self.used, self.closed, self.warm = clock(), False, False
         self.refused, self.busy = None, False  # voice_guard: the turn it said no to; another program has the graphics card
         self.here_until, self.far_down = 0, False  # voice_player failed: this computer's own speakers till then
+        self.waking, self.woken = None, 0  # voice_player_wake: its thread, and when it was started
         self.pace = 1.3  # seconds the server needs for a second of speech, as measured on the last sentence
         self.lock = threading.Lock()
 
@@ -187,13 +189,45 @@ class Voice:
         """The owner has written: she will have something to say in a moment."""
         self.hush()
         if self.allowed():
+            self._wake_far()
             self.jobs.put(('wake', self.turn, ''))
 
     def say(self, text):
         self.hush()
         if self.allowed():
+            if self.clock() >= self.here_until:  # known to be off: no second wait for it before the answer
+                self._wake_far()
             for s in sentences(text):
                 self.jobs.put(('say', self.turn, s))
+
+    def _wake_far(self):
+        """voice_player_wake in a thread of its own: the other speaker connects while she thinks."""
+        if not self.sec.get('voice_player') or not self.sec.get('voice_player_wake'):
+            return
+        if (self.waking is not None and self.waking.is_alive()) or self.clock() - self.woken < FAR_WAKE:
+            return
+        self.woken = self.clock()
+        self.waking = threading.Thread(target=self._far_ready, daemon=True)
+        self.waking.start()
+
+    def _far_ready(self):
+        """Asks for the speaker; 0 = it is there, so a failure from before no longer counts."""
+        cmd = [os.path.expanduser(c) for c in self.sec['voice_player_wake']]
+        try:
+            code = self.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=FAR_WAKE).returncode
+        except (OSError, subprocess.TimeoutExpired) as e:
+            code = type(e).__name__
+        if code == 0:
+            self.here_until = 0
+        else:
+            self._far_off(f'{cmd[0]} (wake)', code)
+
+    def _far_off(self, who, code):
+        self.here_until = self.clock() + FAR_AGAIN
+        if not self.far_down:  # a speaker that is off is no trouble, only worth a line
+            self.log(f'piwnica-dashboard: voice: {who} ended with {code}, speaking from this computer')
+        self.far_down = True
 
     def hush(self):
         """Quiet now: what plays stops, what waits is dropped."""
@@ -361,19 +395,23 @@ class Voice:
     def play(self, clip):
         """The clip on voice_player, and on this computer when that has no speaker for it right now."""
         volume, far = self.sec.get('voice_volume', 0.8), self.sec.get('voice_player') or []
+        waking = self.waking
+        if far and waking is not None:
+            waking.join(FAR_WAKE)  # the speaker is just connecting: better a moment later than from the wrong room
         if far and self.clock() >= self.here_until:
             heard, code = [], None
             try:
                 code = self._play_on(own_player(far, clip.rate, volume), clip, heard)
             except OSError as e:
                 code = e
-            if not code or clip.turn != self.turn:
+            if code is None or clip.turn != self.turn:  # hushed: says nothing about the speaker
+                return
+            if code == 0:
+                if self.far_down:
+                    self.log(f'piwnica-dashboard: voice: {far[0]} plays again')
                 self.far_down = False
                 return
-            self.here_until = self.clock() + FAR_AGAIN
-            if not self.far_down:  # a speaker that is off is no trouble, only worth a line
-                self.log(f'piwnica-dashboard: voice: {far[0]} ended with {code}, speaking from this computer')
-            self.far_down = True
+            self._far_off(far[0], code)
             clip.again = heard  # from its start: nobody has heard it
         cmd = player(clip.rate, volume, self.which)
         if cmd is None:
